@@ -1,6 +1,6 @@
 # `features` command: what can this drive do for data recovery?
 
-Date: 2026-12-28. Status: approved; being implemented on branch features.
+Date: 2026-12-28. Status: approved; implemented on branch features; run on the real drive (see Results).
 
 ## Purpose
 
@@ -74,6 +74,24 @@ Every listed CDB byte for byte; early status after each number of command bytes;
 ## Hardware check
 
 Run `zip`, `disk`, then `features` twice with a disk whose contents don't matter; compare the runs. The health counters must not change. Then `disk` and `read 0` again.
+
+## Results on the real drive
+
+Z100P2, firmware J.03, a healthy Mac-formatted disk, 12 runs on 2026-12-28.
+
+| Query | Answer |
+|---|---|
+| Iomega disk status | 63 bytes, new form. Spares 126 and 126, replaced 0 and 0 |
+| Iomega format status | 64 bytes, layout unknown |
+| Error recovery page 01 | `C8 16`: ARRE on, TB off, 22 read retries. Changeable mask `EF FF`: ARRE, TB and retries, and also DCR (turn off error correction) |
+| Iomega page 2F | `5C 0F FF 0F`, the published defaults. Changeable mask `FD FF FF 0F` |
+| All pages | 01, 02, 2F |
+| Defect list, physical sector format | Supported. Length varies between runs (1880 to 1928 bytes, always whole 8-byte entries). Cause unknown |
+| READ BUFFER | Supported, 23,552 bytes |
+| READ LONG | Accepted with length 0. Not yet shown to return data |
+| Log pages | Not supported |
+
+All other answers were identical in all 12 runs, the health counters did not move, and `zip`, `disk` and `read` still work. "Changeable" is what the drive claims; no setting has been changed yet.
 
 ## What comes after
 

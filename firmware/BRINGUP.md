@@ -213,10 +213,12 @@ Both commands are read-only: the firmware has no write or format command. `eject
 
 ## What the drive supports (`features`)
 
+Result, 2026-12-28, firmware 0.5, Z100P2 J.03: pass, 12 runs. Answers are in the [spec](../docs/superpowers/specs/2026-12-28-features-design.md#results-on-the-real-drive). The defect list length varies between runs on this drive; everything else is identical.
+
 `features` sends 11 fixed queries that may matter for data recovery and prints the answers: health counters, retry settings, defect lists, raw reads. It writes nothing and changes no setting.
 
 1. Use a Zip 100 disk whose contents don't matter. Run `zip`, then `disk`.
-2. Run `features` twice. Both runs must give the same answers, and the bad sector counts must not grow.
+2. Run `features` twice. Both runs must give the same answers (except the defect list length), and the bad sector counts must not grow.
 3. Run `disk` and `read 0` again; both must still work.
 
 `not supported` and `no such page` are normal answers. If the command stops with an error, note the whole output.

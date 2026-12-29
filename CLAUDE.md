@@ -76,11 +76,11 @@ DB25 pins 18–25 are GND.
 - **`disk` and `read` commands (firmware 0.3, branch `disk-read`, on top of `zip-inquiry`):** disk size and one-block dump, read-only. Works on the real drive (2026-12-28) with a Mac-formatted Zip 100 disk: 196,608 blocks, repeat reads identical. `eject` and `disk` with no disk also work.
   - `disk.c` (SCSI commands over `ppa`, reusable in the bridge); the commands are in `zip.c`. `fake_zip` flags any command outside the read-only set plus eject. The drive's eject button is broken, so `eject` (firmware 0.4) is how the disk comes out.
   - Spec: `docs/superpowers/specs/2026-12-28-disk-read-design.md`. Hardware steps: `firmware/BRINGUP.md`, "Disk check".
-- **`features` command (firmware 0.5, branch `features`, on top of `disk-read`):** 11 fixed queries about recovery features (health counters, retry settings, READ LONG and so on). Passing against the simulated Zip; **not yet tried on the real drive**.
-  - `features.c`; `zip_session.h` is what the drive commands share. Spec with research and sources: `docs/superpowers/specs/2026-12-28-features-design.md`.
+- **`features` command (firmware 0.5, branch `features`, on top of `disk-read`):** 11 fixed queries about recovery features (health counters, retry settings, READ LONG and so on). Run on the real drive 12 times (2026-12-28). It supports READ LONG, READ BUFFER and defect lists, and says that replacement on read (ARRE), "return bad data" (TB), error correction (DCR) and retry counts can be changed.
+  - `features.c`; `zip_session.h` is what the drive commands share. Spec with research, sources and results: `docs/superpowers/specs/2026-12-28-features-design.md`.
   - Zip drives replace weak blocks with spares **even while reading**, so read failing disks as little as possible.
   - Never send unknown opcodes to the drive: one could format the disk or damage the drive's firmware.
-- **Next:** USB MSC (read-only first).
+- **Next:** a rescue mode (session-only MODE SELECT: ARRE off, chosen retries, TB; READ LONG data), or USB MSC (read-only first).
 
 ## Firmware plan (bridge, not started)
 - PIO handles the parallel timing (nibble mode first, EPP later).
