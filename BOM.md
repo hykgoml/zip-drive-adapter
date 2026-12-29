@@ -19,7 +19,7 @@ The references, values and footprints in the first table come from `zipbridge_v0
 | 1 | D3 | LED, 3mm | Green | LED 3mm THT | **READ** (Zip→PC): GP20, firmware |
 | 1 | D4 | LED, 3mm | Red | LED 3mm THT | **WRITE** (PC→Zip): GP21, firmware |
 
-For the LEDs, use red, green or yellow (forward voltage about 2.2V or less). Blue and white LEDs are too dim from 3.3V through 470Ω. On the board, the square pad is the cathode (K).
+For the LEDs, parts rated 2.0–2.2V (red, yellow, orange, yellow-green/chartreuse) are the most predictable from 3.3V through 470Ω. Parts rated 3.0–3.2V (blue, white, and the "green" in many kits) are safe and should still light, but brightness varies; test one with a 470Ω resistor on 3.3V first. On the board, the square pad is the cathode (K).
 
 ## Hardware and accessories (not on the board file)
 
@@ -41,7 +41,7 @@ Amazon picks found on 2026-11-22 (prices change). Most are kits, so one order co
 | For | Buy | Price then | Notes |
 |---|---|---|---|
 | J1 | [Connectors Pro DB25 female right-angle, 10-pack](https://www.amazon.com/dp/B00C58IPSO) | — | Bought |
-| D1–D4 | [DiCUNO 3mm LED kit, 200pcs, 10 colours](https://www.amazon.com/dp/B07CB44M2Z) | $7.99 | Has red, green and yellow. Alt: [C.J. SHOP 3mm diffused, 250pcs](https://www.amazon.com/dp/B00XT0P1VQ) ($5.79) |
+| D1–D4 | [DiCUNO 3mm LED kit, 200pcs, 10 colours](https://www.amazon.com/dp/B07CB44M2Z) | $7.99 | Has red, green and yellow. Check the voltage on the label: a kit's "green" may be a 3.0–3.2V type (see the LED note above). Alt: [C.J. SHOP 3mm diffused, 250pcs](https://www.amazon.com/dp/B00XT0P1VQ) ($5.79) |
 | R1–R19 | [BOJACK ¼W 1% metal film kit, 50 values, 1350pcs](https://www.amazon.com/dp/B07P3MFG5D) | $12.99 | Includes 100Ω, 470Ω and 10kΩ |
 | C1–C3 | [100nF (104) ceramic capacitors, 100pcs](https://www.amazon.com/dp/B0DFQ93CPT) | $6.99 | Holes are 2.5mm apart; bend wider leads to fit |
 | U1–U3 sockets | [uxcell DIP-20 IC sockets, 30pcs](https://www.amazon.com/dp/B07H3RPFH8) | $7.29 | Must be the narrow 0.3" (7.62mm) type |

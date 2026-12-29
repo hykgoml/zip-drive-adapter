@@ -18,8 +18,8 @@ This adapter lets you plug a **parallel-port Iomega Zip 100** into a modern comp
 <p align="center"><sub>Assembled preview from PCBPA's 3D view (its default green and white colours), showing the Pico 2 on its headers, the status LEDs and the DB25.</sub></p>
 
 ## Status
-- **Board v0.6**: ordered from PCBWay on 2026-11-25, due 2026-12-01. Not yet built or tested. KiCad DRC is clean, and so are PCBPA's checks under PCBWay's standard rules.
-- **Firmware**: not started. The plan is in [CLAUDE.md](CLAUDE.md).
+- **Board v0.6**: built, and passed its electrical bring-up on 2026-12-28: every DB25 signal works in each direction it's used, with no shorts found. The signal-edge check with a logic analyzer is still to do. Results are in [firmware/BRINGUP.md](firmware/BRINGUP.md).
+- **Firmware**: the bring-up test console is done. The USB-to-Zip bridge firmware is not started, so **the board can't talk to a Zip drive yet**. The plan is in [CLAUDE.md](CLAUDE.md).
 
 ## ⚠️ Parallel-port devices only
 DB25 is just the connector shape, and several incompatible interfaces use it. This board is a **parallel-port (IEEE 1284) host**: 8 bidirectional data lines, 4 control outputs and 5 status inputs, with ground on pins 18–25.
@@ -71,7 +71,7 @@ Every part is through-hole. The same list is in [BOM.md](BOM.md), with more note
 | 3 | — | M3 standoff + screw | — | Optional: mounting holes H1–H3 · [Amazon](https://www.amazon.com/dp/B0F297R23T) |
 | 1 | — | PCB | v0.6, black mask / yellow silk | See [ORDERING.md](ORDERING.md) |
 
-You also need the Zip's original DB25 male–male cable, a micro-USB cable, and the Zip's own power supply. Use red, green or yellow LEDs; blue and white are too dim at 3.3V. The GPIO map is in [CLAUDE.md](CLAUDE.md#gpio-map).
+You also need the Zip's original DB25 male–male cable, a micro-USB cable, and the Zip's own power supply. LEDs rated 2.0–2.2V are the most predictable; 3.0–3.2V types should light but vary in brightness (see [BOM.md](BOM.md)). The GPIO map is in [CLAUDE.md](CLAUDE.md#gpio-map).
 
 **Status LEDs** are on the right edge. PWR is lit whenever the board has 3.3V. READY, READ and WRITE are driven by the firmware.
 

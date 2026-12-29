@@ -1,8 +1,24 @@
 # Bring-up checklist (board v0.6)
 
+## Results: first v0.6 board, 2026-12-28
+
+| Step | Result |
+|---|---|
+| 1 PWR LED, 2 serial port, 3 `info` | Pass |
+| 4 `leds` | Command ran. PWR and READY seen lit; READ and WRITE not yet confirmed by eye |
+| 5 `status`, 6 `ctrl strobe` | Pass |
+| 7 `walk` | Pass, by multimeter |
+| 8 `pattern` | **Not run** (needs the logic analyzer) |
+| 9 `scan`, no jumpers | Pass: 0 links, 0 possible shorts. D0–D7 all read `stuck low` |
+| 10 loopback A, B, C (as C1 + C2), D | Pass: every expected link, 0 possible shorts, each scan run twice |
+
+No board faults found.
+
+## Checklist
+
 Do these in order. Stop at the first failure; the "if not" column says where to look.
 
-Tools: USB cable, serial terminal (`screen /dev/tty.usbmodem* 115200`, or any terminal), multimeter, logic analyzer, DB25 breakout with jumper wires.
+Tools: USB cable, serial terminal (`screen /dev/cu.usbmodem* 115200`, or any terminal), multimeter, logic analyzer, DB25 breakout with female-to-female jumper wires.
 
 ## 0. Build and flash
 
@@ -55,7 +71,15 @@ The scan can't see every wiring mistake (see "Blind spots"), so check the jumper
 
 ## Loopback passes
 
-Pins are DB25 pin numbers. Each "x→y" is one jumper on the breakout.
+Pins are DB25 pin numbers. Each "x→y" is one jumper on the breakout. Unplug USB before moving jumpers.
+
+With the CZH-LABS D-1042 breakout:
+
+- Pull off all the black caps first. They only link each pin straight through (MALE n to FEMALE n), so with just the caps fitted `scan` finds no links.
+- Use female-to-female jumper wires on the **MALE** (left) header pin of each row: that is the connector plugged into the board.
+- Each header pin takes one wire, so split pass C in two: **C1** = 16→10, 17→11, 1→2, 14→3 and **C2** = 16→4, 17→5. Between them they should show all six pass C links.
+
+Wiring maps: [pass A](../images/loopback_wiring_pass_A.png), [passes B, C1, C2 and D](../images/loopback_wiring_pass_B_C_D.png).
 
 ### Pass A: 2→10, 3→11, 4→12, 5→13, 6→15
 
