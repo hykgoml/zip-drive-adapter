@@ -19,7 +19,7 @@ This adapter lets you plug a **parallel-port Iomega Zip 100** into a modern comp
 
 ## Status
 - **Board v0.6**: built, and passed its electrical bring-up on 2026-12-28: every DB25 signal works in each direction it's used, with no shorts found. The signal-edge check with a logic analyzer is still to do. Results are in [firmware/BRINGUP.md](firmware/BRINGUP.md).
-- **Firmware**: the test console is done, and has a `zip` command that finds a Zip drive and reads its name (works on a real Z100P2). Reading disks and showing up as a USB drive are not started, so **you can't use a Zip disk with it yet**. The plan is in [CLAUDE.md](CLAUDE.md).
+- **Firmware**: a USB serial console that finds a Zip drive, reads its disks and ejects them (works on a real Z100P2). With [tools/zipimage.py](tools/zipimage.py) it copies a whole Zip 100 disk to an image file on a Mac in about 20 minutes; the steps are in [firmware/BRINGUP.md](firmware/BRINGUP.md). It only reads, and never writes to a disk. **It doesn't show up as a USB drive yet**; the plan is in [CLAUDE.md](CLAUDE.md).
 
 ## ⚠️ Parallel-port devices only
 DB25 is just the connector shape, and several incompatible interfaces use it. This board is a **parallel-port (IEEE 1284) host**: 8 bidirectional data lines, 4 control outputs and 5 status inputs, with ground on pins 18–25.
