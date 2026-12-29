@@ -79,7 +79,10 @@ static void show_iomega_page(const uint8_t *d, size_t n) {
     if (!p) return;
     out_printf("  flags: %02X\n", p[2]);
     out_printf("  maximum read retries: %u\n", p[5] & 0x0Fu);
-    out_printf("  spin down after: %u min\n", p[3]);
+    if (p[3]) out_printf("  spin down after: %u min\n", p[3]);
+    else out_printf("  spin down after: never\n");
+    if (p[4]) out_printf("  park timer: %u\n", p[4]); /* unit not documented */
+    else out_printf("  park timer: never\n");
 }
 
 static void show_iomega_page_changeable(const uint8_t *d, size_t n) {
@@ -88,6 +91,7 @@ static void show_iomega_page_changeable(const uint8_t *d, size_t n) {
     out_printf("  flags that can be changed: %02X\n", p[2]);
     out_printf("  maximum read retries: %s\n", can_change(p[5] & 0x0Fu));
     out_printf("  spin down after: %s\n", can_change(p[3]));
+    out_printf("  park timer: %s\n", can_change(p[4]));
 }
 
 static void show_page_list(const uint8_t *d, size_t n) {
@@ -129,28 +133,37 @@ static const query_t QUERIES[] = {
     {"All settings pages", 6, 0xFF, true, {0x1A, 0, 0x3F, 0, 0xFF, 0}, show_page_list},
     {"Defect list", 10, 4, false, {0x37, 0, 0x1D, 0, 0, 0, 0, 0, 4, 0}, show_defect_length},
     {"Drive memory (READ BUFFER)", 10, 4, false, {0x3C, 0x03, 0, 0, 0, 0, 0, 0, 4, 0}, show_memory_size},
-    {"Read with ECC (READ LONG)", 10, 0, false, {0x3E, 0, 0, 0, 0, 0, 0, 0, 0, 0}, NULL},
     {"Log pages", 10, 0x40, false, {0x4D, 0, 0x40, 0, 0, 0, 0, 0, 0x40, 0}, NULL},
+    /* Last: a drive that sends data anyway ends the run. */
+    {"Read with ECC (READ LONG)", 10, 0, false, {0x3E, 0, 0, 0, 0, 0, 0, 0, 0, 0}, NULL},
 };
 
 static uint8_t buf[0xFF];
 
 static void show_answer(const query_t *q, const disk_result_t *r) {
-    if (r->err == DISK_OK && r->got == 0) {
-        out_printf("%s: supported\n", q->name);
-    } else if (r->err == DISK_OK) {
+    bool sense = r->err == DISK_SENSE;
+    if (r->got > 0) { /* shown whatever the drive says about it */
         out_printf("%s: %u bytes\n", q->name, (unsigned)r->got);
         zip_dump("  ", buf, r->got);
-        if (q->show) q->show(buf, r->got);
-    } else if (r->err == DISK_SENSE && r->key == 5 && r->asc == 0x20) {
+        if (q->show && (r->err == DISK_OK || (sense && r->key == 1))) q->show(buf, r->got);
+        if (r->err != DISK_OK) out_printf("  %s\n", zip_disk_error(r));
+    } else if (r->err == DISK_OK) {
+        out_printf("%s: supported\n", q->name);
+    } else if (sense && r->key == 5 && r->asc == 0x20) {
         out_printf("%s: not supported\n", q->name);
-    } else if (r->err == DISK_SENSE && r->key == 5 && r->asc == 0x24 && q->pages) {
+    } else if (sense && r->key == 5 && r->asc == 0x24 && q->pages) {
         out_printf("%s: no such page\n", q->name);
-    } else if (r->err == DISK_SENSE && r->key == 5 && r->asc >= 0x24 && r->asc <= 0x26) {
+    } else if (sense && r->key == 5 && r->asc >= 0x24 && r->asc <= 0x26) {
         out_printf("%s: supported, but refused this request (sense %X/%02X/%02X)\n", q->name, r->key, r->asc, r->ascq);
     } else {
         out_printf("%s: %s\n", q->name, zip_disk_error(r));
     }
+}
+
+static const char *link_text(ppa_err_t err) {
+    if (err == PPA_TIMEOUT || err == PPA_NO_TARGET) return "no answer";
+    if (err == PPA_OVERRUN) return "sent more data than asked for";
+    return "stopped";
 }
 
 static const char *ask_all(uint8_t id, const uint8_t *inquiry) {
@@ -161,7 +174,7 @@ static const char *ask_all(uint8_t id, const uint8_t *inquiry) {
         const query_t *q = &QUERIES[i];
         disk_result_t r = disk_query(id, q->cdb, q->cdb_len, buf, q->cap);
         if (r.err == DISK_LINK) {
-            if (r.link != PPA_FAULT) out_printf("%s: no answer\n", q->name);
+            out_printf("%s: %s\n", q->name, link_text(r.link));
             return zip_disk_error(&r);
         }
         leds_flash_read();

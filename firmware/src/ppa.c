@@ -12,6 +12,8 @@
 #define PHASE_DATA_IN 0xD0u /* drive has data to send */
 #define PHASE_STATUS  0xF0u /* drive has status to send */
 
+#define SCSI_STATUS_MASK 0x3Eu
+
 #define SELECT_US     5000u
 #define START_US   1000000u /* first command byte */
 #define BYTE_US      50000u /* between command bytes; optional message */
@@ -144,12 +146,16 @@ static ppa_err_t transact(const uint8_t *cdb, size_t cdb_len, uint32_t timeout_u
     ppa_err_t err;
     uint8_t phase;
 
+    bool cut_short = false;
     step = "command";
     ppa_port_ctrl(0xC);
     for (size_t i = 0; i < cdb_len; i++) {
         if ((err = wait_ready(i == 0 ? START_US : BYTE_US, &phase)) != PPA_OK) return err;
         /* A drive that dislikes a command byte may go straight to status. */
-        if (i > 0 && phase == PHASE_STATUS) break;
+        if (i > 0 && phase == PHASE_STATUS) {
+            cut_short = true;
+            break;
+        }
         if ((phase & 0x50u) != 0x40u) return PPA_BAD_PHASE; /* not taking bytes */
         byte_out(cdb[i]);
     }
@@ -166,6 +172,10 @@ static ppa_err_t transact(const uint8_t *cdb, size_t cdb_len, uint32_t timeout_u
 
     step = "status";
     *scsi_status = byte_in();
+    if (cut_short && (*scsi_status & SCSI_STATUS_MASK) == 0) { /* GOOD for half a command? */
+        step = "command";
+        return PPA_BAD_PHASE;
+    }
     err = wait_ready(BYTE_US, &phase); /* the message byte is optional */
     if (err == PPA_OK && phase == PHASE_STATUS) (void)byte_in();
     return err == PPA_TIMEOUT ? PPA_OK : err;

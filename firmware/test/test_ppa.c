@@ -203,6 +203,34 @@ static void test_drive_ends_the_command_early(void) {
     }
 }
 
+/* Ending early with GOOD makes no sense: the command was never complete. */
+static void test_early_good_is_an_error(void) {
+    static fake_query_t q;
+    static const uint8_t CDB[10] = {0x3E, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    memset(&q, 0, sizeof q);
+    memcpy(q.cdb, CDB, sizeof CDB);
+    q.early = 6;
+    q.early_good = true;
+    setup();
+    fake_zip.queries = &q;
+    fake_zip.n_queries = 1;
+    CHECK(ppa_command(6, CDB, sizeof CDB, 1000, buf, sizeof buf, &got, &scsi) == PPA_BAD_PHASE);
+    CHECK(strcmp(ppa_last_step(), "command") == 0 && fake_zip_resets() == 1);
+    check_released();
+    check_next_command_works();
+}
+
+static void test_status_before_the_command(void) {
+    setup();
+    fake_zip.stop = fake_zip.wrong_phase = true;
+    fake_zip.wrong_bits = 0xF0;
+    fake_zip.stop_phase = ZIP_COMMAND;
+    CHECK(inquiry(6) == PPA_BAD_PHASE);
+    CHECK(fake_zip_resets() == 1);
+    check_released();
+    check_next_command_works();
+}
+
 static ppa_err_t slow_read(uint32_t timeout_ms) {
     static const uint8_t READ[10] = {0x28, 0, 0, 0, 0, 5, 0, 0, 1, 0};
     static uint8_t block[512];
@@ -321,6 +349,8 @@ int main(int argc, char **argv) {
     PART(test_wrong_phase_in_data);
     PART(test_too_much_data);
     PART(test_drive_ends_the_command_early);
+    PART(test_early_good_is_an_error);
+    PART(test_status_before_the_command);
     PART(test_reply_within_a_longer_limit);
     PART(test_limit_is_measured_by_the_clock);
     PART(test_cancel_during_wait);

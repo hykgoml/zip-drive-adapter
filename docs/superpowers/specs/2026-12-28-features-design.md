@@ -36,8 +36,8 @@ The complete list, constant in the source:
 | All settings pages | `1A 00 3F 00 FF 00` | Anything else |
 | Defect list header | `37 00 1D 00 00 00 00 00 04 00` | Defect lists readable? |
 | Drive memory size | `3C 03 00 00 00 00 00 00 04 00` | READ BUFFER descriptor only |
-| Read block 0 with ECC, length 0 | `3E 00 00 00 00 00 00 00 00 00` | READ LONG known? No data moves |
 | Log page list | `4D 00 40 00 00 00 00 00 40 00` | Any error logs? |
+| Read block 0 with ECC, length 0 | `3E 00 00 00 00 00 00 00 00 00` | READ LONG known? No data moves |
 
 None of these writes, and none takes data from us. Never sent: MODE SELECT, WRITE BUFFER, FORMAT UNIT, SEND DIAGNOSTIC, REASSIGN BLOCKS, VERIFY, WRITE LONG, 0C, 0D, or any opcode not in the list.
 
@@ -55,12 +55,14 @@ None of these writes, and none takes data from us. Never sent: MODE SELECT, WRIT
 
 - Sense 5/20 is `not supported`. Sense 5/24, 5/25 or 5/26 is `supported, but refused this request`. For settings and Iomega pages, where the opcode itself is known, 5/24 is `no such page`. Any other sense or SCSI status is printed as it is.
 - A reply is interpreted only if it passes a check: the disk status must contain the last block number and block size that READ CAPACITY gave, at the published offsets or two bytes earlier (the older form). Mode pages are found by walking the page list with bounds checks. Otherwise only the hex is shown.
+- Data that comes together with an error is still shown, followed by the error.
+- READ LONG is asked last, because a drive that sends data anyway ends the run.
 - A link error or timeout resets the drive, prints the message and ends the command, so one bad query can't cascade. After every run, TEST UNIT READY must succeed.
 - Any key cancels.
 
 ## Code
 
-- `ppa.c`: if the drive asks to send status while command bytes remain, stop sending, read the status and finish normally.
+- `ppa.c`: if the drive asks to send status while command bytes remain, stop sending, read the status and finish normally. If that status is GOOD, the command was never complete: treat it as an unexpected phase.
 - `disk.c`: `disk_query(id, cdb, len, buf, cap)`, where a shorter reply is not an error.
 - `features.c` (new): the list, interpretation and printing. `zip.c` lends it the shared start and end.
 - `fake_zip`: answers per query (reply, sense, early status), and still records an error for any command outside the known lists.

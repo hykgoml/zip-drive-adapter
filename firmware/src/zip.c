@@ -159,7 +159,7 @@ static bool sense_is(const disk_result_t *r, uint8_t key, uint8_t asc) {
 static bool spinning_up(const disk_result_t *r) { return sense_is(r, 2, 0x04) && r->ascq == 0x01; }
 
 const char *zip_disk_error(const disk_result_t *r) {
-    static const char *const KEY[] = {[2] = "not ready", [3] = "a disk read error", [4] = "a drive hardware error",
+    static const char *const KEY[] = {[1] = "a recovered error", [2] = "not ready", [3] = "a disk read error", [4] = "a drive hardware error",
                                       [5] = "an invalid request", [6] = "a reset or disk change"};
     if (r->err == DISK_LINK) return link_error(r->link);
     if (r->err == DISK_STATUS) return status_error(r->scsi_status);

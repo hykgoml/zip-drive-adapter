@@ -20,6 +20,9 @@ typedef enum { ZIP_FREE, ZIP_COMMAND, ZIP_DATA, ZIP_STATUS, ZIP_MESSAGE } fake_z
 typedef struct {
     uint8_t cdb[10];
     uint8_t sense[3];          /* fail with this instead of replying */
+    bool data_and_sense;       /* send the reply, then fail with sense */
+    bool then_no_disk;         /* the disk is gone after this */
+    bool early_good;           /* early, but with status GOOD */
     int early;                 /* fail after this many CDB bytes, without taking the rest */
     size_t reply_len;
     uint8_t reply[255];
@@ -33,6 +36,7 @@ typedef struct {
     unsigned busy_us;          /* time to get ready for each byte (default 3) */
     bool stop;                 /* stop answering at stop_phase, after stop_after bytes */
     bool wrong_phase;          /* with stop: show a wrong phase there instead of going quiet */
+    uint8_t wrong_bits;        /* the wrong phase to show (default: one that fits nothing) */
     fake_zip_phase_t stop_phase;
     int stop_after;
     uint8_t reply[64];         /* INQUIRY data */

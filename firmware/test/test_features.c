@@ -9,7 +9,7 @@
 int test_failures;
 
 /* The spec's list, written out again on purpose. */
-enum { STATUS, FORMAT, ERR_CUR, ERR_CHG, IOM_CUR, IOM_CHG, ALL_PAGES, DEFECTS, BUFFER, READ_LONG, LOGS, N };
+enum { STATUS, FORMAT, ERR_CUR, ERR_CHG, IOM_CUR, IOM_CHG, ALL_PAGES, DEFECTS, BUFFER, LOGS, READ_LONG, N };
 static const uint8_t CDBS[N][10] = {
     {0x06, 0, 0x02, 0, 0x3F, 0},
     {0x06, 0, 0x01, 0, 0x40, 0},
@@ -20,8 +20,8 @@ static const uint8_t CDBS[N][10] = {
     {0x1A, 0, 0x3F, 0, 0xFF, 0},
     {0x37, 0, 0x1D, 0, 0, 0, 0, 0, 0x04, 0},
     {0x3C, 0x03, 0, 0, 0, 0, 0, 0, 0x04, 0},
-    {0x3E, 0, 0, 0, 0, 0, 0, 0, 0, 0},
     {0x4D, 0, 0x40, 0, 0, 0, 0, 0, 0x40, 0},
+    {0x3E, 0, 0, 0, 0, 0, 0, 0, 0, 0},
 };
 static fake_query_t q[N];
 
@@ -87,8 +87,8 @@ static void test_nothing_supported(void) {
                  "All settings pages: not supported\n"
                  "Defect list: not supported\n"
                  "Drive memory (READ BUFFER): not supported\n"
-                 "Read with ECC (READ LONG): not supported\n"
                  "Log pages: not supported\n"
+                 "Read with ECC (READ LONG): not supported\n"
                  "ok\n") == 0);
     check_all_asked_once();
     CHECK(fake_zip_resets() == 1); /* only the probe's */
@@ -108,11 +108,60 @@ static void test_refusals_are_told_apart(void) {
     CHECK_CONTAINS(out, "Error recovery settings: no such page\n");
     CHECK_CONTAINS(out, "Error recovery settings, changeable: no such page\n");
     CHECK_CONTAINS(out, "Read with ECC (READ LONG): supported, but refused this request (sense 5/24/00)\n");
-    CHECK_CONTAINS(out, "Defect list: drive reports an error (sense 1/1C/01)\n");
+    CHECK_CONTAINS(out, "Defect list: drive reports a recovered error (sense 1/1C/01)\n");
     CHECK_CONTAINS(out, "Drive memory (READ BUFFER): supported, but refused this request (sense 5/26/00)\n");
     CHECK_CONTAINS(out, "\nok\n");
     check_all_asked_once();
     CHECK(fake_zip_resets() == 1);
+    check_released();
+}
+
+/* A drive may send data and still report a problem. */
+static void test_data_with_sense_is_shown(void) {
+    setup();
+    reply(DEFECTS, "\x00\x1D\x01\x90", 4);
+    memcpy(q[DEFECTS].sense, "\x01\x1C\x01", 3);
+    q[DEFECTS].data_and_sense = true;
+    reply(BUFFER, "\x09\x00\x02\x00", 4);
+    memcpy(q[BUFFER].sense, "\x04\x44\x00", 3);
+    q[BUFFER].data_and_sense = true;
+    const char *out = run("features");
+    CHECK_CONTAINS(out, "Defect list: 4 bytes\n"
+                        "  0000  00 1D 01 90                                      ....\n"
+                        "  defect list: 400 bytes\n"
+                        "  drive reports a recovered error (sense 1/1C/01)\n");
+    CHECK_CONTAINS(out, "Drive memory (READ BUFFER): 4 bytes\n"
+                        "  0000  09 00 02 00                                      ....\n"
+                        "  drive reports a drive hardware error (sense 4/44/00)\n");
+    CHECK_LACKS(out, "  memory:");
+    check_released();
+}
+
+static void test_disk_must_still_be_ready_at_the_end(void) {
+    setup();
+    q[N - 1].then_no_disk = true;
+    CHECK_CONTAINS(run("features"), "error: no disk in the drive\n");
+    check_all_asked_once();
+    check_released();
+}
+
+static void test_timeout_is_no_answer(void) {
+    setup();
+    reply(DEFECTS, "\x00\x1D\x01\x90", 4);
+    fake_zip.stop = true;
+    fake_zip.stop_op = 0x37;
+    fake_zip.stop_phase = ZIP_DATA;
+    CHECK_CONTAINS(run("features"), "Defect list: no answer\nerror: stopped at data: timeout, status 0x40\n");
+    check_released();
+}
+
+static void test_disabled_timers(void) {
+    uint8_t d[18];
+    setup();
+    memcpy(d, IOMEGA_PAGE, 18);
+    d[15] = d[16] = 0;
+    reply(IOM_CUR, d, 18);
+    CHECK_CONTAINS(run("features"), "\n  spin down after: never\n  park timer: never\n");
     check_released();
 }
 
@@ -179,9 +228,9 @@ static void test_settings(void) {
     CHECK_CONTAINS(out, "\n  replace weak blocks when reading (ARRE): can be changed\n"
                         "  return bad data anyway (TB): can be changed\n"
                         "  read retries: fixed\n");
-    CHECK_CONTAINS(out, "\n  flags: 5C\n  maximum read retries: 15\n  spin down after: 15 min\n");
+    CHECK_CONTAINS(out, "\n  flags: 5C\n  maximum read retries: 15\n  spin down after: 15 min\n  park timer: 255\n");
     CHECK_CONTAINS(out, "\n  flags that can be changed: FE\n  maximum read retries: can be changed\n"
-                        "  spin down after: can be changed\n");
+                        "  spin down after: can be changed\n  park timer: can be changed\n");
     check_released();
 }
 
@@ -235,8 +284,9 @@ static void test_broken_replies(void) {
 static void test_unrequested_data_ends_the_run(void) {
     setup();
     reply(READ_LONG, "x", 1);
-    CHECK_CONTAINS(run("features"), "error: stopped at data: too much data, status 0xD0\n");
-    CHECK(q[LOGS].hits == 0);
+    CHECK_CONTAINS(run("features"), "Read with ECC (READ LONG): sent more data than asked for\n"
+                                    "error: stopped at data: too much data, status 0xD0\n");
+    CHECK(q[LOGS].hits == 1); /* READ LONG comes last, so nothing is lost */
     check_released();
 }
 
@@ -272,7 +322,7 @@ static void test_key_cancels(void) {
     fake_zip.stop_phase = ZIP_DATA;
     key_at = fake_now() + 1000000;
     fake_on_op = key_later;
-    CHECK_CONTAINS(run("features"), "error: cancelled\n");
+    CHECK_CONTAINS(run("features"), "Iomega disk status: stopped\nerror: cancelled\n");
     CHECK(q[FORMAT].hits == 0);
     check_released();
 }
@@ -295,6 +345,10 @@ static void test_arguments(void) {
 int main(void) {
     RUN(test_nothing_supported);
     RUN(test_refusals_are_told_apart);
+    RUN(test_data_with_sense_is_shown);
+    RUN(test_disk_must_still_be_ready_at_the_end);
+    RUN(test_timeout_is_no_answer);
+    RUN(test_disabled_timers);
     RUN(test_disk_status);
     RUN(test_disk_status_old_form);
     RUN(test_unexpected_disk_status_is_only_dumped);

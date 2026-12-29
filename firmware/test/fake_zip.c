@@ -206,10 +206,12 @@ static void execute(void) {
         q->hits++;
         if (q->sense[0]) {
             fail(q->sense[0], q->sense[1], q->sense[2]);
-        } else {
+        }
+        if (!q->sense[0] || q->data_and_sense) {
             memcpy(reply, q->reply, sizeof q->reply);
             reply_len = q->reply_len;
         }
+        if (q->then_no_disk) fake_zip.no_disk = true;
     }
     }
     enter(reply_len > 0 ? ZIP_DATA : ZIP_STATUS);
@@ -235,7 +237,8 @@ static void strobe_out(uint8_t d) {
         q->hits++;
         memcpy(done_cdb, st.cdb, sizeof done_cdb);
         reply_len = 0;
-        fail(5, 0x24, 0);
+        if (q->early_good) scsi_status = 0;
+        else fail(5, 0x24, 0);
         enter(ZIP_STATUS);
         return;
     }
@@ -320,6 +323,7 @@ static uint8_t ppa_status(uint8_t c) {
     if (st.phase == ZIP_FREE) return r;
     if (st.orphan) return (uint8_t)(r | 0x40);
     if (!ready()) {
+        if (stopped() && fake_zip.wrong_phase && fake_zip.wrong_bits) return (uint8_t)(r | fake_zip.wrong_bits);
         if (stopped() && fake_zip.wrong_phase)
             return (uint8_t)(r | (st.phase == ZIP_COMMAND ? 0xD0 : 0xC0));
         return (uint8_t)(r | 0x40);
