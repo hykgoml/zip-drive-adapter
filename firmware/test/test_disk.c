@@ -87,8 +87,21 @@ static void test_short_read(void) {
 
 static void test_slow_read_is_waited_for(void) {
     setup();
-    fake_zip.read_delay_us = 4000000;
+    fake_zip.read_delay_us = 9000000; /* the limit is 10 s */
     CHECK(disk_read_block(6, 0, buf).err == DISK_OK);
+    check_released();
+}
+
+static void test_failed_sense_is_not_shown_as_sense(void) {
+    setup();
+    fake_zip.no_disk = true;
+    fake_zip.sense_len = 0;
+    disk_result_t r = disk_test_ready(6);
+    CHECK(r.err == DISK_STATUS && r.scsi_status == 0x02);
+    fake_zip.sense_len = 18;
+    fake_zip.sense_status = 0x08;
+    r = disk_test_ready(6);
+    CHECK(r.err == DISK_STATUS && r.scsi_status == 0x02);
     check_released();
 }
 
@@ -114,6 +127,7 @@ int main(void) {
     RUN(test_read_error);
     RUN(test_short_read);
     RUN(test_slow_read_is_waited_for);
+    RUN(test_failed_sense_is_not_shown_as_sense);
     RUN(test_link_error);
     return test_report();
 }

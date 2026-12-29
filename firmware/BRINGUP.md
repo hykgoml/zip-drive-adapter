@@ -196,10 +196,12 @@ ok
 
 ## Disk check (`disk`, `read`)
 
+Result, 2026-12-28, firmware 0.3, Z100P2, Mac-formatted Zip 100 disk: steps 1–3 pass. 196,608 blocks; `read 0` identical 5 of 5 times; the size in the disk's own block 0 and its partition map agree with the drive. Step 4 (no disk) not done yet.
+
 Both commands are read-only: the firmware has no write, format or eject command. Use a **Zip 100** disk (a Zip 100 drive ejects 250MB disks at once).
 
 1. With `zip` working, insert the disk and run `disk`. Expect `Size: 196608 blocks of 512 bytes (100 MB)`.
-2. Run `read 0` five times. Every dump must match. A PC-formatted disk has `55 AA` as the last two bytes.
+2. Run `read 0` five times. Every dump must match. A PC-formatted disk has `55 AA` as the last two bytes; a Mac-formatted one starts with `45 52` (`ER`).
 3. `read 196607` prints the last block; `read 196608` is refused.
 4. Eject the disk with the button on the drive and run `disk`. Expect `error: no disk in the drive`.
 

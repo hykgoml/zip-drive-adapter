@@ -1,6 +1,6 @@
 # `disk` and `read` commands: read blocks from a Zip disk
 
-Date: 2026-12-28. Status: design approved in conversation; being implemented on branch disk-read.
+Date: 2026-12-28. Status: design approved in conversation; implemented on branch disk-read; reads a real disk.
 
 ## Purpose
 

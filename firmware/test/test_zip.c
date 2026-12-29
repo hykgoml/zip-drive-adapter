@@ -406,6 +406,14 @@ static void test_key_cancels_mid_read_then_works(void) {
     check_released();
 }
 
+static void test_drive_stops_answering_selection(void) {
+    setup();
+    fake_zip.deaf_after = 1; /* INQUIRY only */
+    CHECK_CONTAINS(run("disk"), "error: stopped at select: no answer, status 0x");
+    CHECK(fake_zip_selects() == 2);
+    check_released();
+}
+
 static void test_disk_and_read_without_a_drive(void) {
     bare_board();
     CHECK_CONTAINS(run("disk"), "error: no drive answered");
@@ -466,6 +474,7 @@ int main(void) {
     RUN(test_other_block_size);
     RUN(test_read_stops_mid_block_then_works);
     RUN(test_key_cancels_mid_read_then_works);
+    RUN(test_drive_stops_answering_selection);
     RUN(test_disk_and_read_without_a_drive);
     RUN(test_disk_and_read_arguments);
     return test_report();

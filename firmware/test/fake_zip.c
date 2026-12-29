@@ -156,7 +156,8 @@ static void execute(void) {
         reply[7] = 10;
         reply[12] = sense[1];
         reply[13] = sense[2];
-        reply_len = c[4] < 18 ? c[4] : 18;
+        reply_len = c[4] < fake_zip.sense_len ? c[4] : (size_t)fake_zip.sense_len;
+        scsi_status = fake_zip.sense_status;
         memset(sense, 0, sizeof sense);
         break;
     case 0x00: /* TEST UNIT READY */
@@ -261,7 +262,8 @@ static void ctrl_changed(uint8_t from, uint8_t to, uint8_t d) {
             c8_since = fake_now();
             if (d == 0x80) {
                 selects++;
-                if (st.phase == ZIP_FREE && st.latch == (1u << fake_zip.id)) {
+                if (st.phase == ZIP_FREE && st.latch == (1u << fake_zip.id) &&
+                    !(fake_zip.deaf_after && selects > fake_zip.deaf_after)) {
                     if (fake_zip.deaf_selects > 0) fake_zip.deaf_selects--;
                     else enter(ZIP_COMMAND);
                 }
@@ -343,6 +345,7 @@ void fake_zip_attach(fake_zip_kind_t k) {
     fake_zip.busy_us = 3;
     fake_zip.reply_len = 36;
     fake_zip.stop_op = -1;
+    fake_zip.sense_len = 18;
     fake_zip.blocks = 196608;
     fake_zip.block_size = 512;
     fake_zip.read_len = 512;

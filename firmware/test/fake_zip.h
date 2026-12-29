@@ -19,6 +19,7 @@ typedef enum { ZIP_FREE, ZIP_COMMAND, ZIP_DATA, ZIP_STATUS, ZIP_MESSAGE } fake_z
 typedef struct {
     int id;                    /* SCSI ID (default 6) */
     int deaf_selects;          /* ignore this many selections of our ID first */
+    int deaf_after;            /* ignore selections after this many (0 = never) */
     unsigned busy_us;          /* time to get ready for each byte (default 3) */
     bool stop;                 /* stop answering at stop_phase, after stop_after bytes */
     bool wrong_phase;          /* with stop: show a wrong phase there instead of going quiet */
@@ -38,6 +39,8 @@ typedef struct {
     int busy_answers;          /* answer this many TEST UNIT READYs with BUSY */
     uint8_t read_sense[3];     /* key/asc/ascq: every READ fails with this */
     uint8_t ready_sense[3];    /* the same for TEST UNIT READY */
+    int sense_len;             /* bytes REQUEST SENSE returns (default 18) */
+    uint8_t sense_status;      /* its SCSI status */
     unsigned read_delay_us;    /* before the first data byte of a READ */
     int corrupt_read;          /* flip a bit in byte 300 of the nth READ (1 = first) */
     size_t read_len;           /* bytes a READ returns (default 512) */
