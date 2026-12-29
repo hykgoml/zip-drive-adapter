@@ -40,7 +40,8 @@ The Linux code uses PC register values. A PC inverts some lines in hardware and 
 ## Bus rules
 
 - The data direction is **out** for the whole conversation. Replies come over the status lines in nibble mode.
-- The drive drives the data lines only when told to send bytes: `c` with bit 0 set and bit 3 clear (/STROBE = 0 and /SELIN = 1). The code must never write such a value; `ppa_port_ctrl` treats one as a bus fault.
+- The drive drives the data lines only when told to send bytes: `c` with bit 0 set and bit 3 clear (/STROBE = 0 and /SELIN = 1). The code must never put such a value on the pins **while the data direction is out**; `ppa_port_ctrl` treats one as a bus fault.
+- The jumper check at the start of `zip` does pull /STROBE low alone, which is such a value, and it runs with the drive attached. That is safe: the data direction is still in, so nothing fights, and the control lines are back at rest before the direction goes out. If an earlier run was cut off mid-command (USB pulled), the drive may answer it on the data lines and cause a false jumper refusal; power-cycling the drive or `zip force` clears that.
 - After every data or control write, wait 1 µs. USB interrupts can only make delays longer, which the protocol allows. Interrupts stay on.
 
 ## Sequences
@@ -56,8 +57,6 @@ The Linux code uses PC register values. A PC inverts some lines in hardware and 
 **probe** (is a PPA chip there?): disconnect; connect; c(E), then `r` bit 3 must be 1; c(C), then `r` bit 3 must be 0. If both hold: reset pulse, wait 1 ms, disconnect, wait 1 ms: found. Otherwise: wait 1 ms, disconnect, wait 1 ms: not found, no reset.
 
 **select(id)**: wait up to 5 ms for `r` bit 6 = 0; d(1 << id) c(E) c(C) d(80) c(8); wait up to 5 ms for `r` bit 6 = 1. Either timeout means the ID was not selected.
-
-**find**: for each ID in the order 6, 0, 1, 2, 3, 4, 5 (7 is the host): connect; select; disconnect. The first that selects is the drive. If none does, wait 250 ms and try the list again, up to 3 rounds, since the drive was just reset.
 
 **wait ready(limit)**: poll about every 1 µs until `r & 0xC0 == 0xC0`; return `r & 0xF0`:
 
@@ -80,7 +79,17 @@ The Linux code uses PC register values. A PC inverts some lines in hardware and 
 
 INQUIRY is `12 00 00 00 24 00`, reply buffer 36 bytes.
 
-**After any error or cancel once connected**: disconnect. The command then ends in `bus_safe()`.
+**How a command ends.** A selected drive holds the SCSI bus until it finishes a command or is reset; a disconnect only detaches the parallel-port chip. So:
+
+- Select failed: disconnect.
+- Success: disconnect.
+- Any error or cancel after select succeeded: **recover** = disconnect, connect, reset pulse, wait 1 ms, disconnect, wait 1 ms.
+
+The code never selects a drive without sending it a command.
+
+**Finding the drive** is done with INQUIRY itself: run the command for each ID in the order 6, 0, 1, 2, 3, 4, 5 (7 is the host). `PPA_NO_TARGET` means try the next ID; any other result ends the search. If no ID answers, wait 250 ms (cancellable) and try the list again, up to 3 rounds, since the probe just reset the drive.
+
+The whole command ends in `bus_safe()`.
 
 ## IMM check
 
@@ -97,7 +106,7 @@ It answers "connected" for s1/s2/s3 = B8/18/30, "disconnected" for B8/18/38, oth
 | File | Job | Depends on |
 |---|---|---|
 | `ppa_port.h/.c` | PC register values to and from pins; the 1 µs settle; the forbidden-value check | `bus` |
-| `ppa.h/.c` | probe, find, command. No printing, no INQUIRY knowledge | `ppa_port` |
+| `ppa.h/.c` | probe, command, recover. No printing, no INQUIRY knowledge | `ppa_port` |
 | `imm_probe.h/.c` | the IMM check | `ppa_port` |
 | `zip.h/.c` | the console command: jumper check, order of steps, INQUIRY decoding, messages | `ppa`, `imm_probe`, `scan`, `console`, `leds`, `bus`, `io` |
 
@@ -112,7 +121,6 @@ void ppa_set_cancel(ppa_cancel_fn fn);   /* NULL = never */
 
 /* All need the data direction out and U1/U2/U3 on. All leave the drive disconnected. */
 ppa_err_t ppa_probe(void);
-ppa_err_t ppa_find(uint8_t *id);
 ppa_err_t ppa_command(uint8_t id, const uint8_t *cdb, size_t cdb_len,
                       uint8_t *in, size_t cap, size_t *got, uint8_t *scsi_status);
 
@@ -120,15 +128,15 @@ const char *ppa_last_step(void);         /* "probe", "select", "command", "data"
 uint8_t ppa_last_status(void);           /* last r seen before the error's disconnect */
 ```
 
-`ppa_command` returns `PPA_NO_TARGET` if select fails.
+`ppa_command` returns `PPA_NO_TARGET` if select fails. The search over IDs and rounds is in `zip.c`.
 
 ## The command
 
 `zip [force]`, marked as changing pins, so it is refused while faulted.
 
-1. `bus_safe()`, U1 on, then the same control→data jumper check as `walk`. `force` skips it. The refusal hint changes from naming `walk` and `pattern` to "or add 'force' if none are fitted". Then the data direction goes out with d = 0.
+1. `bus_safe()`, U1 on, then the same control→data jumper check as `walk`. `force` skips it. The refusal hint changes from naming `walk` and `pattern` to "or add 'force' if none are fitted" (update the comment in `scan.h` and the assertion in `test_exercise.c`). Then the data direction goes out with d = 0.
 2. c(C), then `ppa_probe`. If not found, the IMM check.
-3. `ppa_find`, then INQUIRY.
+3. Find the drive with INQUIRY, as above.
 4. Print the result; `bus_safe()` on every path.
 
 Any key, or USB disconnecting, cancels. READ flashes when INQUIRY data arrives.
@@ -164,16 +172,18 @@ The firmware version becomes 0.2. `help` lists the command.
 
 Mac tests, run with ctest under ASan/UBSan like the existing suites.
 
-**`fake_zip`**: a simulated drive on the fake board's cable. It watches pin levels, not register values, so an error in the translation functions shows up as a failed test. It has a PPA mode and an IMM mode (IMM answers only the check), and can be told to stop answering at a chosen point. It records an error if the board ever puts the forbidden control value on the pins, or sends a data or command byte while the drive is not asking for one.
+**`fake_zip`**: a simulated drive on the fake board's cable. It watches pin levels, not register values, so an error in the translation functions shows up as a failed test. It has a PPA mode and an IMM mode (IMM answers only the check), and can be told to stop answering at a chosen point. It records an error if the forbidden control value is on the pins while U1 is enabled with its direction out, or if the board sends a data or command byte while the drive is not asking for one. Once selected it keeps `r` bit 6 = 1, even across a disconnect, until the command completes or a reset pulse arrives.
+
+It runs from the single `fake_on_op` hook, which fires on writes and delays but not on reads, and sets status levels with `fake_stuck`. Tests that need the hook too must chain to it.
 
 | Suite | Covers |
 |---|---|
 | `ppa_port` | every control value in the table above; all 32 status patterns against a hand-written table; a forbidden value faults the bus |
-| `ppa` | probe with and without a drive; find at ID 6 and at another ID; find succeeds on the second round; INQUIRY byte for byte; timeout at select, command, data and status; wrong phase; too much data; missing message byte is accepted; cancel during a wait |
+| `ppa` | probe with and without a drive; no target at an ID; INQUIRY byte for byte; two commands in a row; timeout at select, command, data and status; wrong phase; too much data; missing message byte is accepted; cancel during a wait; after each failure past select, a second command succeeds |
 | `imm_probe` | IMM found; no device; a PPA drive is not reported as IMM |
-| `zip` | each output and error in the tables; unprintable bytes; jumper refusal and `force`; every path ends in the safe idle state |
+| `zip` | each output and error in the tables; drive at ID 6 and at another ID; found on the second round; `zip` again after a cancel mid-command; unprintable bytes; jumper refusal and `force`; every path ends in the safe idle state |
 
-After every test the bus must be in the `bus_safe` state (or faulted, where that is the point), and `fake_fights` must be 0.
+After every test the bus must be in the `bus_safe` state (or faulted, where that is the point), and `fake_fights` must be 0. `fake_fights` only sees conflicts on the Pico side of the buffers; the `fake_zip` forbidden-value check is what covers board against drive. Tests of the 1 s timeouts may overflow the fake's call log, so they don't check `fake_log_overflow`.
 
 The simulation only checks our reading of the protocol. **The real drive is the acceptance test.**
 
