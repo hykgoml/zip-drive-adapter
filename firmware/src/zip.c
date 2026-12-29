@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "bus.h"
 #include "console.h"
@@ -14,6 +15,7 @@
 #include "ppa.h"
 #include "ppa_port.h"
 #include "scan.h"
+#include "zip_session.h"
 
 #define INQUIRY_LEN 36u
 #define ROUNDS      3
@@ -91,11 +93,7 @@ static const char *short_reply(size_t got, size_t want) {
     return msg;
 }
 
-/* A command's part of the work, once the drive is found. Returns NULL (done, or
- * the bus faulted) or an error message. */
-typedef const char *(*work_fn)(uint8_t id, const uint8_t *inquiry);
-
-static const char *find_and_work(work_fn work, bool verbose) {
+static const char *find_and_work(zip_work_fn work, bool verbose) {
     ppa_err_t err = ppa_probe();
     if (err == PPA_FAULT) return NULL;
     if (err != PPA_OK) {
@@ -123,8 +121,7 @@ static const char *find_and_work(work_fn work, bool verbose) {
     return work(id, inquiry);
 }
 
-/* Everything around the work: jumper check, bus setup, safe ending. */
-static const char *session(bool force, work_fn work, bool verbose) {
+const char *zip_session(bool force, zip_work_fn work, bool verbose) {
     if (force) out_printf("force: jumper check skipped\n");
     bus_safe();
     bus_oe_data(true);
@@ -151,7 +148,7 @@ static const char *show_id(uint8_t id, const uint8_t *inquiry) {
     return NULL;
 }
 
-const char *zip_run(bool force) { return session(force, show_id, true); }
+const char *zip_run(bool force) { return zip_session(force, show_id, true); }
 
 /* ---- disk and read ---- */
 
@@ -161,8 +158,7 @@ static bool sense_is(const disk_result_t *r, uint8_t key, uint8_t asc) {
 
 static bool spinning_up(const disk_result_t *r) { return sense_is(r, 2, 0x04) && r->ascq == 0x01; }
 
-/* Message for a failed disk command (NULL after a bus fault). */
-static const char *disk_error(const disk_result_t *r) {
+const char *zip_disk_error(const disk_result_t *r) {
     static const char *const KEY[] = {[2] = "not ready", [3] = "a disk read error", [4] = "a drive hardware error",
                                       [5] = "an invalid request", [6] = "a reset or disk change"};
     if (r->err == DISK_LINK) return link_error(r->link);
@@ -186,7 +182,7 @@ static bool when_ready(disk_result_t (*cmd)(uint8_t), uint8_t id, const char **e
         bool busy = r.err == DISK_STATUS && (r.scsi_status & SCSI_STATUS_MASK) == SCSI_BUSY;
         bool attention = r.err == DISK_SENSE && r.key == 6; /* just reset, or disk changed */
         if ((!busy && !attention && !spinning_up(&r)) || hal_time_us() - start >= SPIN_UP_US) {
-            *err = disk_error(&r);
+            *err = zip_disk_error(&r);
             return false;
         }
         if (spinning_up(&r) && !told) {
@@ -200,11 +196,10 @@ static bool when_ready(disk_result_t (*cmd)(uint8_t), uint8_t id, const char **e
     }
 }
 
-/* Waits until the disk is ready, then reads its size. False = *err is set. */
-static bool open_disk(uint8_t id, uint32_t *blocks, uint32_t *block_size, const char **err) {
+bool zip_open_disk(uint8_t id, uint32_t *blocks, uint32_t *block_size, const char **err) {
     if (!when_ready(disk_test_ready, id, err)) return false;
     disk_result_t r = disk_capacity(id, blocks, block_size);
-    if (r.err != DISK_OK) *err = disk_error(&r);
+    if (r.err != DISK_OK) *err = zip_disk_error(&r);
     return r.err == DISK_OK;
 }
 
@@ -212,7 +207,7 @@ static const char *show_disk(uint8_t id, const uint8_t *inquiry) {
     (void)inquiry;
     uint32_t blocks, block_size;
     const char *err;
-    if (!open_disk(id, &blocks, &block_size, &err)) return err;
+    if (!zip_open_disk(id, &blocks, &block_size, &err)) return err;
     leds_flash_read();
     out_printf("Disk: ready\n");
     out_printf("Size: %lu blocks of %lu bytes (%lu MB)\n", (unsigned long)blocks, (unsigned long)block_size,
@@ -220,21 +215,26 @@ static const char *show_disk(uint8_t id, const uint8_t *inquiry) {
     return NULL;
 }
 
-const char *zip_disk_run(bool force) { return session(force, show_disk, false); }
+const char *zip_disk_run(bool force) { return zip_session(force, show_disk, false); }
 
 static uint32_t wanted_block;
 static uint8_t block_a[DISK_BLOCK], block_b[DISK_BLOCK]; /* too big for the stack */
 
-static void dump(const uint8_t *d) {
-    for (unsigned off = 0; off < DISK_BLOCK; off += 16) {
+void zip_dump(const char *indent, const uint8_t *d, size_t n) {
+    for (size_t off = 0; off < n; off += 16) {
         char hex[16 * 3 + 1], text[17];
-        for (unsigned i = 0; i < 16; i++) {
+        size_t i;
+        for (i = 0; i < 16; i++) {
+            if (off + i >= n) {
+                memcpy(hex + 3 * i, "   ", 4);
+                continue;
+            }
             uint8_t b = d[off + i];
             snprintf(hex + 3 * i, 4, " %02X", b);
             text[i] = (b >= 0x20 && b <= 0x7E) ? (char)b : '.';
         }
-        text[16] = '\0';
-        out_printf("%04X %s  %s\n", off, hex, text);
+        text[n - off < 16 ? n - off : 16] = '\0';
+        out_printf("%s%04X %s  %s\n", indent, (unsigned)off, hex, text);
     }
 }
 
@@ -242,7 +242,7 @@ static const char *show_block(uint8_t id, const uint8_t *inquiry) {
     (void)inquiry;
     uint32_t blocks, block_size;
     const char *err;
-    if (!open_disk(id, &blocks, &block_size, &err)) return err;
+    if (!zip_open_disk(id, &blocks, &block_size, &err)) return err;
     if (block_size != DISK_BLOCK) {
         snprintf(msg, sizeof msg, "unsupported block size: %lu bytes", (unsigned long)block_size);
         return msg;
@@ -254,7 +254,7 @@ static const char *show_block(uint8_t id, const uint8_t *inquiry) {
     }
     disk_result_t r = disk_read_block(id, wanted_block, block_a);
     if (r.err == DISK_OK) r = disk_read_block(id, wanted_block, block_b);
-    if (r.err != DISK_OK) return disk_error(&r);
+    if (r.err != DISK_OK) return zip_disk_error(&r);
     leds_flash_read();
     for (unsigned i = 0; i < DISK_BLOCK; i++) {
         if (block_a[i] == block_b[i]) continue;
@@ -262,14 +262,14 @@ static const char *show_block(uint8_t id, const uint8_t *inquiry) {
         return msg;
     }
     out_printf("Block %lu of %lu\n", (unsigned long)wanted_block, (unsigned long)blocks);
-    dump(block_a);
+    zip_dump("", block_a, DISK_BLOCK);
     out_printf("both reads match\n");
     return NULL;
 }
 
 const char *zip_read_run(uint32_t block, bool force) {
     wanted_block = block;
-    return session(force, show_block, false);
+    return zip_session(force, show_block, false);
 }
 
 /* ---- eject ---- */
@@ -281,7 +281,7 @@ static const char *eject_disk(uint8_t id, const uint8_t *inquiry) {
     uint64_t start = hal_time_us();
     do { /* gone once the drive says so */
         disk_result_t r = disk_test_ready(id);
-        if (r.err == DISK_LINK) return disk_error(&r);
+        if (r.err == DISK_LINK) return zip_disk_error(&r);
         if (sense_is(&r, 2, 0x3A)) {
             out_printf("Disk: ejected\n");
             return NULL;
@@ -291,4 +291,4 @@ static const char *eject_disk(uint8_t id, const uint8_t *inquiry) {
     return "the drive accepted the eject, but the disk is still in";
 }
 
-const char *zip_eject_run(bool force) { return session(force, eject_disk, false); }
+const char *zip_eject_run(bool force) { return zip_session(force, eject_disk, false); }

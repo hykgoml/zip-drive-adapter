@@ -14,7 +14,7 @@ pico_sdk_init()
 set(APP_SRC
     src/main.c src/board.c src/gpio_hal_rp2350.c src/io_usb.c
     src/bus.c src/leds.c src/console.c src/exercise.c src/scan.c
-    src/ppa_port.c src/ppa.c src/imm_probe.c src/disk.c src/zip.c)
+    src/ppa_port.c src/ppa.c src/imm_probe.c src/disk.c src/zip.c src/features.c)
 
 add_executable(zipbridge_bringup ${APP_SRC})
 # Strict warnings for our files only (SDK sources are compiled into the target too).

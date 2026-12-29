@@ -9,6 +9,7 @@
 #include "board.h"
 #include "bus.h"
 #include "exercise.h"
+#include "features.h"
 #include "gpio_hal.h"
 #include "io.h"
 #include "leds.h"
@@ -100,6 +101,7 @@ static const char *cmd_zip(int argc, char **argv);
 static const char *cmd_disk(int argc, char **argv);
 static const char *cmd_read(int argc, char **argv);
 static const char *cmd_eject(int argc, char **argv);
+static const char *cmd_features(int argc, char **argv);
 
 static const cmd_t CMDS[] = {
     {"help", "help [scan]", cmd_help, false},
@@ -117,6 +119,7 @@ static const cmd_t CMDS[] = {
     {"disk", "disk [force]  (is a Zip disk in, and how big is it? read-only)", cmd_disk, true},
     {"read", "read <block> [force]  (print one 512-byte block of the disk; read-only)", cmd_read, true},
     {"eject", "eject [force]  (eject the disk)", cmd_eject, true},
+    {"features", "features [force]  (ask the drive what it supports; needs a disk; queries only)", cmd_features, true},
 };
 #define N_CMDS (sizeof CMDS / sizeof CMDS[0])
 
@@ -289,6 +292,11 @@ static const char *cmd_disk(int argc, char **argv) {
 static const char *cmd_eject(int argc, char **argv) {
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "force") != 0)) return "the only argument is 'force'";
     return zip_eject_run(argc == 2);
+}
+
+static const char *cmd_features(int argc, char **argv) {
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "force") != 0)) return "the only argument is 'force'";
+    return features_run(argc == 2);
 }
 
 static const char *cmd_read(int argc, char **argv) {

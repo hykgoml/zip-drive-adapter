@@ -148,6 +148,8 @@ static ppa_err_t transact(const uint8_t *cdb, size_t cdb_len, uint32_t timeout_u
     ppa_port_ctrl(0xC);
     for (size_t i = 0; i < cdb_len; i++) {
         if ((err = wait_ready(i == 0 ? START_US : BYTE_US, &phase)) != PPA_OK) return err;
+        /* A drive that dislikes a command byte may go straight to status. */
+        if (i > 0 && phase == PHASE_STATUS) break;
         if ((phase & 0x50u) != 0x40u) return PPA_BAD_PHASE; /* not taking bytes */
         byte_out(cdb[i]);
     }

@@ -185,6 +185,24 @@ static void test_wrong_phase_in_data(void) { check_failure(ZIP_DATA, 5, true, PP
 
 static void test_no_answer_after_data(void) { check_failure(ZIP_STATUS, 0, false, PPA_TIMEOUT, "status", 0x40); }
 
+/* A real Z100P2 stops taking command bytes when it dislikes one. */
+static void test_drive_ends_the_command_early(void) {
+    static const uint8_t CDB[10] = {0x3E, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    for (int k = 1; k <= 10; k++) {
+        static fake_query_t q;
+        memset(&q, 0, sizeof q);
+        memcpy(q.cdb, CDB, sizeof CDB);
+        q.early = k;
+        setup();
+        fake_zip.queries = &q;
+        fake_zip.n_queries = 1;
+        CHECK(ppa_command(6, CDB, sizeof CDB, 1000, buf, sizeof buf, &got, &scsi) == PPA_OK);
+        CHECK(got == 0 && scsi == 0x02 && q.hits == 1 && fake_zip_resets() == 0);
+        check_released();
+        check_next_command_works();
+    }
+}
+
 static ppa_err_t slow_read(uint32_t timeout_ms) {
     static const uint8_t READ[10] = {0x28, 0, 0, 0, 0, 5, 0, 0, 1, 0};
     static uint8_t block[512];
@@ -302,6 +320,7 @@ int main(int argc, char **argv) {
     PART(test_wrong_phase_in_command);
     PART(test_wrong_phase_in_data);
     PART(test_too_much_data);
+    PART(test_drive_ends_the_command_early);
     PART(test_reply_within_a_longer_limit);
     PART(test_limit_is_measured_by_the_clock);
     PART(test_cancel_during_wait);

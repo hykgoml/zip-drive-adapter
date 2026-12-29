@@ -57,7 +57,7 @@ DB25 pins 18–25 are GND.
 - **For v0.7 (silkscreen only):** resistor labels sit to the right of their part, inside the next one's outline; R16–R19 have no visible labels.
 - **Bring-up firmware: done.** It is in `firmware/` (PR #1).
   - It is a USB serial console for testing the board.
-  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `zip [force]` (find the Zip and read its ID), `disk [force]`, `read <block> [force]`, `eject [force]`, `help [scan]`.
+  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `zip [force]` (find the Zip and read its ID), `disk [force]`, `read <block> [force]`, `eject [force]`, `features [force]`, `help [scan]`.
   - Source is portable C behind `gpio_hal.h` and `io.h`. The host tests (`firmware/test/`, ctest with ASan/UBSan; use `ctest -j8`) run it against a fake board, a fake serial port and a simulated Zip (`fake_zip`). The RP2350 build uses Pico SDK 2.3.1 with CMake and Ninja.
   - Bus safety:
     - Buffers stay off at power-up.
@@ -76,6 +76,10 @@ DB25 pins 18–25 are GND.
 - **`disk` and `read` commands (firmware 0.3, branch `disk-read`, on top of `zip-inquiry`):** disk size and one-block dump, read-only. Works on the real drive (2026-12-28) with a Mac-formatted Zip 100 disk: 196,608 blocks, repeat reads identical. `eject` and `disk` with no disk also work.
   - `disk.c` (SCSI commands over `ppa`, reusable in the bridge); the commands are in `zip.c`. `fake_zip` flags any command outside the read-only set plus eject. The drive's eject button is broken, so `eject` (firmware 0.4) is how the disk comes out.
   - Spec: `docs/superpowers/specs/2026-12-28-disk-read-design.md`. Hardware steps: `firmware/BRINGUP.md`, "Disk check".
+- **`features` command (firmware 0.5, branch `features`, on top of `disk-read`):** 11 fixed queries about recovery features (health counters, retry settings, READ LONG and so on). Passing against the simulated Zip; **not yet tried on the real drive**.
+  - `features.c`; `zip_session.h` is what the drive commands share. Spec with research and sources: `docs/superpowers/specs/2026-12-28-features-design.md`.
+  - Zip drives replace weak blocks with spares **even while reading**, so read failing disks as little as possible.
+  - Never send unknown opcodes to the drive: one could format the disk or damage the drive's firmware.
 - **Next:** USB MSC (read-only first).
 
 ## Firmware plan (bridge, not started)

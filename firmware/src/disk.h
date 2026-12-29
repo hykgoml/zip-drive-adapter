@@ -33,4 +33,8 @@ disk_result_t disk_capacity(uint8_t id, uint32_t *blocks, uint32_t *block_size);
 disk_result_t disk_read_block(uint8_t id, uint32_t block, uint8_t buf[DISK_BLOCK]);
 disk_result_t disk_eject(uint8_t id);
 
+/* Any other query. .got tells how much came; fewer than cap bytes is fine.
+ * The caller answers for the command being harmless. */
+disk_result_t disk_query(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint8_t *buf, size_t cap);
+
 #endif

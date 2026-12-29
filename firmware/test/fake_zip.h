@@ -16,6 +16,16 @@
 typedef enum { ZIP_PPA, ZIP_IMM } fake_zip_kind_t;
 typedef enum { ZIP_FREE, ZIP_COMMAND, ZIP_DATA, ZIP_STATUS, ZIP_MESSAGE } fake_zip_phase_t;
 
+/* The answer to one extra query, matched on its whole CDB. */
+typedef struct {
+    uint8_t cdb[10];
+    uint8_t sense[3];          /* fail with this instead of replying */
+    int early;                 /* fail after this many CDB bytes, without taking the rest */
+    size_t reply_len;
+    uint8_t reply[255];
+    int hits;                  /* times it was asked */
+} fake_query_t;
+
 typedef struct {
     int id;                    /* SCSI ID (default 6) */
     int deaf_selects;          /* ignore this many selections of our ID first */
@@ -44,6 +54,8 @@ typedef struct {
     uint8_t sense_status;      /* its SCSI status */
     unsigned read_delay_us;    /* before the first data byte of a READ */
     int corrupt_read;          /* flip a bit in byte 300 of the nth READ (1 = first) */
+    fake_query_t *queries;     /* allowed besides the built-in commands (default none) */
+    int n_queries;
     size_t read_len;           /* bytes a READ returns (default 512) */
 } fake_zip_cfg_t;
 

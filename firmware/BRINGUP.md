@@ -171,7 +171,7 @@ Result, 2026-12-28, firmware 0.2, Z100P2 plugged directly into J1: pass, 6 of 6 
 
 `zip` finds the drive and reads its ID. It never touches a disk, and no disk is needed.
 
-**With the drive attached, use only `zip`, `disk`, `read`, `eject`, `info`, `status` and `leds`.** `walk`, `pattern`, `scan`, `dir out` and `ctrl` toggle the lines without following the drive's protocol.
+**With the drive attached, use only `zip`, `disk`, `read`, `eject`, `features`, `info`, `status` and `leds`.** `walk`, `pattern`, `scan`, `dir out` and `ctrl` toggle the lines without following the drive's protocol.
 
 1. Remove all jumpers and unplug the breakout. With nothing attached, `zip` says `error: no drive answered; ... (status 0x78)`.
 2. Unplug USB and the drive's power. Plug J1 into the drive's port marked "zip" (the one with pins) and support the board. If the hex posts stop it seating, remove J1's.
@@ -210,6 +210,16 @@ Both commands are read-only: the firmware has no write or format command. `eject
 | `the two reads differ` | The connection between J1 and the drive |
 | `drive reports a disk read error` | The disk: try another block, then another disk |
 | `drive reports ... (sense k/aa/qq)` | Note the whole line |
+
+## What the drive supports (`features`)
+
+`features` sends 11 fixed queries that may matter for data recovery and prints the answers: health counters, retry settings, defect lists, raw reads. It writes nothing and changes no setting.
+
+1. Use a Zip 100 disk whose contents don't matter. Run `zip`, then `disk`.
+2. Run `features` twice. Both runs must give the same answers, and the bad sector counts must not grow.
+3. Run `disk` and `read 0` again; both must still work.
+
+`not supported` and `no such page` are normal answers. If the command stops with an error, note the whole output.
 
 ## Reading scan output
 

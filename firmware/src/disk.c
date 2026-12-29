@@ -68,3 +68,9 @@ disk_result_t disk_eject(uint8_t id) {
     static const uint8_t CDB[6] = {0x1B, 0, 0, 0, 0x02, 0}; /* START STOP UNIT: stop, eject */
     return command(id, CDB, sizeof CDB, NULL, 0);
 }
+
+disk_result_t disk_query(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint8_t *buf, size_t cap) {
+    disk_result_t r = command(id, cdb, cdb_len, buf, cap);
+    if (r.err == DISK_SHORT) r.err = DISK_OK;
+    return r;
+}

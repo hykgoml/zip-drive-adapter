@@ -1,6 +1,6 @@
 # `features` command: what can this drive do for data recovery?
 
-Date: 2026-12-28. Status: draft, awaiting user approval. Nothing is built yet.
+Date: 2026-12-28. Status: approved; being implemented on branch features.
 
 ## Purpose
 

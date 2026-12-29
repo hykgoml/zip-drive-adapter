@@ -194,9 +194,23 @@ static void execute(void) {
         if (memcmp(c, "\x1B\0\0\0\x02\0", 6) != 0) error("START STOP UNIT other than eject");
         if (!not_ready() && !fake_zip.jammed) fake_zip.no_disk = true;
         break;
-    default:
-        error("command outside the allowed set");
-        fail(5, 0x20, 0);
+    default: {
+        fake_query_t *q = NULL;
+        for (int i = 0; i < fake_zip.n_queries; i++)
+            if (memcmp(fake_zip.queries[i].cdb, c, (size_t)cdb_len(c[0])) == 0) q = &fake_zip.queries[i];
+        if (!q) {
+            error("command outside the allowed set");
+            fail(5, 0x20, 0);
+            break;
+        }
+        q->hits++;
+        if (q->sense[0]) {
+            fail(q->sense[0], q->sense[1], q->sense[2]);
+        } else {
+            memcpy(reply, q->reply, sizeof q->reply);
+            reply_len = q->reply_len;
+        }
+    }
     }
     enter(reply_len > 0 ? ZIP_DATA : ZIP_STATUS);
     st.ready_at += delay;
@@ -215,6 +229,16 @@ static void strobe_out(uint8_t d) {
     }
     st.cdb[st.count++] = d;
     st.ready_at = fake_now() + fake_zip.busy_us;
+    for (int i = 0; i < fake_zip.n_queries; i++) {
+        fake_query_t *q = &fake_zip.queries[i];
+        if (q->early != st.count || memcmp(q->cdb, st.cdb, (size_t)st.count) != 0) continue;
+        q->hits++;
+        memcpy(done_cdb, st.cdb, sizeof done_cdb);
+        reply_len = 0;
+        fail(5, 0x24, 0);
+        enter(ZIP_STATUS);
+        return;
+    }
     if (st.count == cdb_len(st.cdb[0])) {
         memcpy(done_cdb, st.cdb, sizeof done_cdb);
         execute();
