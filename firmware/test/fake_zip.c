@@ -11,7 +11,7 @@ typedef struct {
     bool orphan;       /* disconnected mid-command: ignores strobes until reset */
     int count;         /* bytes moved in this phase */
     uint64_t ready_at;
-    uint8_t cdb[6];
+    uint8_t cdb[10];
     uint8_t latch;     /* data at the last selection strobe */
     int errors;
 } state_t;
@@ -27,7 +27,13 @@ static bool imm_selected;
 static uint64_t c8_since;
 static uint32_t settled;     /* guaranteed us since data or control last changed */
 static int resets, selects;
-static uint8_t done_cdb[6];
+static uint8_t done_cdb[10];
+static uint8_t reply[512];    /* data of the current command */
+static size_t reply_len;
+static uint8_t scsi_status;
+static uint8_t sense[3];      /* waiting for REQUEST SENSE */
+static bool attention;        /* unit attention: just reset */
+static int reads;
 static const char *last_error;
 
 static void error(const char *why) {
@@ -68,6 +74,7 @@ static void show(uint8_t r) {
 }
 
 static bool stopped(void) {
+    if (fake_zip.stop_op >= 0 && (st.phase == ZIP_COMMAND || done_cdb[0] != fake_zip.stop_op)) return false;
     return fake_zip.stop && st.phase == fake_zip.stop_phase && st.count >= fake_zip.stop_after;
 }
 
@@ -80,8 +87,8 @@ static void enter(fake_zip_phase_t p) {
 }
 
 static uint8_t byte_to_send(void) {
-    if (st.phase == ZIP_DATA) return fake_zip.reply[st.count];
-    if (st.phase == ZIP_STATUS) return fake_zip.scsi_status;
+    if (st.phase == ZIP_DATA) return reply[st.count];
+    if (st.phase == ZIP_STATUS) return scsi_status;
     return 0; /* COMMAND COMPLETE */
 }
 
@@ -93,6 +100,100 @@ static uint8_t phase_bits(void) {
     case ZIP_MESSAGE: return 0xF0;
     default: return 0;
     }
+}
+
+uint8_t fake_zip_disk_byte(uint32_t block, int i) {
+    if (i == 510) return 0x55;
+    if (i == 511) return 0xAA;
+    return (uint8_t)(block * 7 + (block >> 8) * 13 + (block >> 16) * 31 + (uint32_t)i * 37 + ((uint32_t)i >> 8));
+}
+
+static void put32(uint8_t *p, uint32_t v) {
+    for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (24 - 8 * i));
+}
+
+static void fail(uint8_t key, uint8_t asc, uint8_t ascq) {
+    sense[0] = key;
+    sense[1] = asc;
+    sense[2] = ascq;
+    scsi_status = 0x02;
+}
+
+/* Problems every disk command reports first. True = failed. */
+static bool not_ready(void) {
+    if (attention) {
+        attention = false;
+        fail(6, 0x29, 0);
+    } else if (fake_zip.no_disk) {
+        fail(2, 0x3A, 0);
+    } else if (fake_now() < fake_zip.spun_up_at) {
+        fail(2, 0x04, 0x01);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static int cdb_len(uint8_t op) { return (op >> 5) == 0 ? 6 : 10; }
+
+/* The command is complete: prepare its data and status. */
+static void execute(void) {
+    const uint8_t *c = done_cdb;
+    uint32_t lba = (uint32_t)c[2] << 24 | (uint32_t)c[3] << 16 | (uint32_t)c[4] << 8 | c[5];
+    unsigned delay = 0;
+    memset(reply, 0, sizeof reply);
+    reply_len = 0;
+    scsi_status = 0;
+    switch (c[0]) {
+    case 0x12: /* INQUIRY: works whatever the disk is doing */
+        memcpy(reply, fake_zip.reply, sizeof fake_zip.reply);
+        reply_len = fake_zip.reply_len;
+        scsi_status = fake_zip.scsi_status;
+        break;
+    case 0x03: /* REQUEST SENSE */
+        reply[0] = 0x70;
+        reply[2] = sense[0] | 0xA0; /* other bits must be masked off */
+        reply[7] = 10;
+        reply[12] = sense[1];
+        reply[13] = sense[2];
+        reply_len = c[4] < 18 ? c[4] : 18;
+        memset(sense, 0, sizeof sense);
+        break;
+    case 0x00: /* TEST UNIT READY */
+        if (fake_zip.busy_answers > 0) {
+            fake_zip.busy_answers--;
+            scsi_status = 0x08;
+        } else if (!not_ready() && fake_zip.ready_sense[0]) {
+            fail(fake_zip.ready_sense[0], fake_zip.ready_sense[1], fake_zip.ready_sense[2]);
+        }
+        break;
+    case 0x25: /* READ CAPACITY */
+        if (not_ready()) break;
+        put32(reply, fake_zip.blocks - 1);
+        put32(reply + 4, fake_zip.block_size);
+        reply_len = 8;
+        break;
+    case 0x28: /* READ(10) */
+        reads++;
+        if (c[7] != 0 || c[8] != 1) error("read of other than one block");
+        if (not_ready()) break;
+        if (fake_zip.read_sense[0]) {
+            fail(fake_zip.read_sense[0], fake_zip.read_sense[1], fake_zip.read_sense[2]);
+        } else if (lba >= fake_zip.blocks) {
+            fail(5, 0x21, 0);
+        } else {
+            for (int i = 0; i < 512; i++) reply[i] = fake_zip_disk_byte(lba, i);
+            if (reads == fake_zip.corrupt_read) reply[300] ^= 0x10;
+            reply_len = fake_zip.read_len;
+            delay = fake_zip.read_delay_us;
+        }
+        break;
+    default:
+        error("command outside the read-only set");
+        fail(5, 0x20, 0);
+    }
+    enter(reply_len > 0 ? ZIP_DATA : ZIP_STATUS);
+    st.ready_at += delay;
 }
 
 /* /AUTOFD pulse with /SELIN low: the board gives us a byte. */
@@ -108,10 +209,9 @@ static void strobe_out(uint8_t d) {
     }
     st.cdb[st.count++] = d;
     st.ready_at = fake_now() + fake_zip.busy_us;
-    if (st.count == 6) {
-        memcpy(done_cdb, st.cdb, 6);
-        if (st.cdb[0] == 0x12 && fake_zip.reply_len > 0) enter(ZIP_DATA);
-        else enter(ZIP_STATUS);
+    if (st.count == cdb_len(st.cdb[0])) {
+        memcpy(done_cdb, st.cdb, sizeof done_cdb);
+        execute();
     }
 }
 
@@ -125,7 +225,7 @@ static void byte_taken(void) {
     st.count++;
     st.ready_at = fake_now() + fake_zip.busy_us;
     if (st.phase == ZIP_DATA) {
-        if ((size_t)st.count == fake_zip.reply_len) enter(ZIP_STATUS);
+        if ((size_t)st.count == reply_len) enter(ZIP_STATUS);
     } else if (st.phase == ZIP_STATUS) {
         enter(fake_zip.no_message ? ZIP_FREE : ZIP_MESSAGE);
     } else {
@@ -171,6 +271,7 @@ static void ctrl_changed(uint8_t from, uint8_t to, uint8_t d) {
             resets++;
             enter(ZIP_FREE);
             st.orphan = false;
+            attention = true;
         }
     }
     static const uint8_t CONN[4] = {0x4, 0x6, 0x4, 0xC}, DISC[5] = {0xC, 0xE, 0xC, 0x4, 0xC};
@@ -241,6 +342,13 @@ void fake_zip_attach(fake_zip_kind_t k) {
     fake_zip.id = 6;
     fake_zip.busy_us = 3;
     fake_zip.reply_len = 36;
+    fake_zip.stop_op = -1;
+    fake_zip.blocks = 196608;
+    fake_zip.block_size = 512;
+    fake_zip.read_len = 512;
+    memset(sense, 0, sizeof sense);
+    attention = false;
+    reads = 0;
     fake_zip.reply[1] = 0x80; /* removable */
     fake_zip.reply[4] = 31;
     memcpy(fake_zip.reply + 8, ID, 28);
@@ -263,5 +371,6 @@ const char *fake_zip_last_error(void) { return last_error; }
 bool fake_zip_connected(void) { return kind == ZIP_PPA ? connected : imm_selected; }
 bool fake_zip_selected(void) { return st.phase != ZIP_FREE; }
 int fake_zip_resets(void) { return resets; }
+int fake_zip_reads(void) { return reads; }
 int fake_zip_selects(void) { return selects; }
 const uint8_t *fake_zip_cdb(void) { return done_cdb; }

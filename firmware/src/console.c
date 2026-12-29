@@ -97,6 +97,8 @@ static const char *cmd_walk(int argc, char **argv);
 static const char *cmd_pattern(int argc, char **argv);
 static const char *cmd_scan(int argc, char **argv);
 static const char *cmd_zip(int argc, char **argv);
+static const char *cmd_disk(int argc, char **argv);
+static const char *cmd_read(int argc, char **argv);
 
 static const cmd_t CMDS[] = {
     {"help", "help [scan]", cmd_help, false},
@@ -111,6 +113,8 @@ static const cmd_t CMDS[] = {
     {"pattern", "pattern [force]  (no jumpers; force skips the jumper check)", cmd_pattern, true},
     {"scan", "scan  (loopback mapper; see 'help scan')", cmd_scan, true},
     {"zip", "zip [force]  (find the Zip drive and read its ID; no jumpers; force skips the jumper check)", cmd_zip, true},
+    {"disk", "disk [force]  (is a Zip disk in, and how big is it? read-only)", cmd_disk, true},
+    {"read", "read <block> [force]  (print one 512-byte block of the disk; read-only)", cmd_read, true},
 };
 #define N_CMDS (sizeof CMDS / sizeof CMDS[0])
 
@@ -273,6 +277,19 @@ static const char *cmd_pattern(int argc, char **argv) {
 static const char *cmd_zip(int argc, char **argv) {
     if (argc > 2 || (argc == 2 && strcmp(argv[1], "force") != 0)) return "the only argument is 'force'";
     return zip_run(argc == 2);
+}
+
+static const char *cmd_disk(int argc, char **argv) {
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "force") != 0)) return "the only argument is 'force'";
+    return zip_disk_run(argc == 2);
+}
+
+static const char *cmd_read(int argc, char **argv) {
+    uint32_t block;
+    if (argc < 2) return "missing block number";
+    if (argc > 3 || (argc == 3 && strcmp(argv[2], "force") != 0)) return "after the block only 'force' is allowed";
+    if (!parse_uint(argv[1], &block)) return "block must be a decimal number, up to 1000000";
+    return zip_read_run(block, argc == 3);
 }
 
 static const char *cmd_scan(int argc, char **argv) {

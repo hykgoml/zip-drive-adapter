@@ -6,6 +6,8 @@
 
 #include "bus.h"
 #include "console.h"
+#include "disk.h"
+#include "gpio_hal.h"
 #include "imm_probe.h"
 #include "io.h"
 #include "leds.h"
@@ -17,6 +19,8 @@
 #define ROUNDS      3
 #define ROUND_WAIT_MS 250u
 #define SCSI_STATUS_MASK 0x3Eu
+#define SCSI_BUSY 0x08u
+#define SPIN_UP_US 15000000u
 
 static char msg[120];
 
@@ -53,7 +57,7 @@ static ppa_err_t find_and_inquire(uint8_t *id, uint8_t *data, size_t *got, uint8
         if (round > 0 && pause_cancelled()) return PPA_CANCELLED;
         for (size_t i = 0; i < sizeof IDS; i++) {
             *id = IDS[i];
-            ppa_err_t err = ppa_command(*id, CDB, sizeof CDB, data, INQUIRY_LEN, got, scsi_status);
+            ppa_err_t err = ppa_command(*id, CDB, sizeof CDB, 1000, data, INQUIRY_LEN, got, scsi_status);
             if (err != PPA_NO_TARGET) return err;
         }
     }
@@ -65,9 +69,34 @@ static const char *stopped_at(const char *why) {
     return msg;
 }
 
-static const char *talk(void) {
+static const char *link_error(ppa_err_t err) {
+    switch (err) {
+    case PPA_CANCELLED: return "cancelled";
+    case PPA_FAULT: return NULL; /* the console reports the fault */
+    case PPA_NO_TARGET: return stopped_at("no answer");
+    case PPA_TIMEOUT: return stopped_at("timeout");
+    case PPA_OVERRUN: return stopped_at("too much data");
+    default: return stopped_at("unexpected phase");
+    }
+}
+
+static const char *status_error(uint8_t scsi_status) {
+    snprintf(msg, sizeof msg, "SCSI status 0x%02X", scsi_status);
+    return msg;
+}
+
+static const char *short_reply(size_t got, size_t want) {
+    snprintf(msg, sizeof msg, "short reply: %u of %u bytes", (unsigned)got, (unsigned)want);
+    return msg;
+}
+
+/* A command's part of the work, once the drive is found. Returns NULL (done, or
+ * the bus faulted) or an error message. */
+typedef const char *(*work_fn)(uint8_t id, const uint8_t *inquiry);
+
+static const char *find_and_work(work_fn work, bool verbose) {
     ppa_err_t err = ppa_probe();
-    if (err == PPA_FAULT) return NULL; /* the console reports the fault */
+    if (err == PPA_FAULT) return NULL;
     if (err != PPA_OK) {
         if (imm_probe()) return "newer IMM drive found; this firmware can't talk to it yet";
         snprintf(msg, sizeof msg,
@@ -75,38 +104,26 @@ static const char *talk(void) {
                  ppa_last_status());
         return msg;
     }
-    out_printf("PPA interface: found\n");
+    if (verbose) out_printf("PPA interface: found\n");
 
-    uint8_t id, data[INQUIRY_LEN], scsi_status = 0;
+    uint8_t id, inquiry[INQUIRY_LEN], scsi_status = 0;
     size_t got = 0;
-    switch (find_and_inquire(&id, data, &got, &scsi_status)) {
-    case PPA_OK: break;
-    case PPA_NO_TARGET:
+    err = find_and_inquire(&id, inquiry, &got, &scsi_status);
+    if (err == PPA_NO_TARGET) {
         snprintf(msg, sizeof msg, "PPA interface found, but no drive selected (status 0x%02X)", ppa_last_status());
         return msg;
-    case PPA_CANCELLED: return "cancelled";
-    case PPA_TIMEOUT: return stopped_at("timeout");
-    case PPA_OVERRUN: return stopped_at("too much data");
-    case PPA_FAULT: return NULL;
-    default: return stopped_at("unexpected phase");
     }
+    if (err != PPA_OK) return link_error(err);
     if (scsi_status & SCSI_STATUS_MASK) {
         snprintf(msg, sizeof msg, "drive refused INQUIRY (SCSI status 0x%02X)", scsi_status);
         return msg;
     }
-    if (got < INQUIRY_LEN) {
-        snprintf(msg, sizeof msg, "short reply: %u of %u bytes", (unsigned)got, INQUIRY_LEN);
-        return msg;
-    }
-    leds_flash_read();
-    char vendor[9], product[17], version[5];
-    out_printf("Drive: SCSI ID %u\n", id);
-    out_printf("Vendor: %s   Product: %s   Version: %s\n", field(vendor, data + 8, 8),
-               field(product, data + 16, 16), field(version, data + 32, 4));
-    return NULL;
+    if (got < INQUIRY_LEN) return short_reply(got, INQUIRY_LEN);
+    return work(id, inquiry);
 }
 
-const char *zip_run(bool force) {
+/* Everything around the work: jumper check, bus setup, safe ending. */
+static const char *session(bool force, work_fn work, bool verbose) {
     if (force) out_printf("force: jumper check skipped\n");
     bus_safe();
     bus_oe_data(true);
@@ -115,9 +132,137 @@ const char *zip_run(bool force) {
         bus_data_dir_out(0);
         ppa_port_ctrl(0xC);
         ppa_set_cancel(cancelled);
-        err = talk();
+        err = find_and_work(work, verbose);
         ppa_set_cancel(NULL);
     }
     bus_safe();
     return bus_faulted() ? NULL : err;
+}
+
+/* ---- zip ---- */
+
+static const char *show_id(uint8_t id, const uint8_t *inquiry) {
+    char vendor[9], product[17], version[5];
+    leds_flash_read();
+    out_printf("Drive: SCSI ID %u\n", id);
+    out_printf("Vendor: %s   Product: %s   Version: %s\n", field(vendor, inquiry + 8, 8),
+               field(product, inquiry + 16, 16), field(version, inquiry + 32, 4));
+    return NULL;
+}
+
+const char *zip_run(bool force) { return session(force, show_id, true); }
+
+/* ---- disk and read ---- */
+
+static bool sense_is(const disk_result_t *r, uint8_t key, uint8_t asc) {
+    return r->err == DISK_SENSE && r->key == key && r->asc == asc;
+}
+
+static bool spinning_up(const disk_result_t *r) { return sense_is(r, 2, 0x04) && r->ascq == 0x01; }
+
+/* Message for a failed disk command (NULL after a bus fault). */
+static const char *disk_error(const disk_result_t *r) {
+    static const char *const KEY[] = {[2] = "not ready", [3] = "a disk read error", [4] = "a drive hardware error",
+                                      [5] = "an invalid request", [6] = "a reset or disk change"};
+    if (r->err == DISK_LINK) return link_error(r->link);
+    if (r->err == DISK_STATUS) return status_error(r->scsi_status);
+    if (r->err == DISK_SHORT) return short_reply(r->got, r->want);
+    if (sense_is(r, 2, 0x3A)) return "no disk in the drive";
+    if (spinning_up(r)) return "the disk is still spinning up; try again";
+    const char *text = r->key < sizeof KEY / sizeof KEY[0] ? KEY[r->key] : NULL;
+    snprintf(msg, sizeof msg, "drive reports %s (sense %X/%02X/%02X)", text ? text : "an error", r->key, r->asc,
+             r->ascq);
+    return msg;
+}
+
+/* Waits until the disk is ready, then reads its size. False = *err is set. */
+static bool open_disk(uint8_t id, uint32_t *blocks, uint32_t *block_size, const char **err) {
+    uint64_t start = hal_time_us();
+    bool told = false;
+    disk_result_t r;
+    for (;;) {
+        r = disk_test_ready(id);
+        if (r.err == DISK_OK) break;
+        bool busy = r.err == DISK_STATUS && (r.scsi_status & SCSI_STATUS_MASK) == SCSI_BUSY;
+        bool attention = r.err == DISK_SENSE && r.key == 6; /* just reset, or disk changed */
+        if ((!busy && !attention && !spinning_up(&r)) || hal_time_us() - start >= SPIN_UP_US) {
+            *err = disk_error(&r);
+            return false;
+        }
+        if (spinning_up(&r) && !told) {
+            out_printf("waiting for the disk to spin up\n");
+            told = true;
+        }
+        if (pause_cancelled()) {
+            *err = "cancelled";
+            return false;
+        }
+    }
+    r = disk_capacity(id, blocks, block_size);
+    if (r.err != DISK_OK) *err = disk_error(&r);
+    return r.err == DISK_OK;
+}
+
+static const char *show_disk(uint8_t id, const uint8_t *inquiry) {
+    (void)inquiry;
+    uint32_t blocks, block_size;
+    const char *err;
+    if (!open_disk(id, &blocks, &block_size, &err)) return err;
+    leds_flash_read();
+    out_printf("Disk: ready\n");
+    out_printf("Size: %lu blocks of %lu bytes (%lu MB)\n", (unsigned long)blocks, (unsigned long)block_size,
+               (unsigned long)((uint64_t)blocks * block_size / 1000000u));
+    return NULL;
+}
+
+const char *zip_disk_run(bool force) { return session(force, show_disk, false); }
+
+static uint32_t wanted_block;
+static uint8_t block_a[DISK_BLOCK], block_b[DISK_BLOCK]; /* too big for the stack */
+
+static void dump(const uint8_t *d) {
+    for (unsigned off = 0; off < DISK_BLOCK; off += 16) {
+        char hex[16 * 3 + 1], text[17];
+        for (unsigned i = 0; i < 16; i++) {
+            uint8_t b = d[off + i];
+            snprintf(hex + 3 * i, 4, " %02X", b);
+            text[i] = (b >= 0x20 && b <= 0x7E) ? (char)b : '.';
+        }
+        text[16] = '\0';
+        out_printf("%04X %s  %s\n", off, hex, text);
+    }
+}
+
+static const char *show_block(uint8_t id, const uint8_t *inquiry) {
+    (void)inquiry;
+    uint32_t blocks, block_size;
+    const char *err;
+    if (!open_disk(id, &blocks, &block_size, &err)) return err;
+    if (block_size != DISK_BLOCK) {
+        snprintf(msg, sizeof msg, "unsupported block size: %lu bytes", (unsigned long)block_size);
+        return msg;
+    }
+    if (wanted_block >= blocks) {
+        snprintf(msg, sizeof msg, "block %lu is past the end (last block is %lu)", (unsigned long)wanted_block,
+                 (unsigned long)(blocks - 1u));
+        return msg;
+    }
+    disk_result_t r = disk_read_block(id, wanted_block, block_a);
+    if (r.err == DISK_OK) r = disk_read_block(id, wanted_block, block_b);
+    if (r.err != DISK_OK) return disk_error(&r);
+    leds_flash_read();
+    for (unsigned i = 0; i < DISK_BLOCK; i++) {
+        if (block_a[i] == block_b[i]) continue;
+        snprintf(msg, sizeof msg, "the two reads differ, first at byte %u; check the connection", i);
+        return msg;
+    }
+    out_printf("Block %lu of %lu\n", (unsigned long)wanted_block, (unsigned long)blocks);
+    dump(block_a);
+    out_printf("both reads match\n");
+    return NULL;
+}
+
+const char *zip_read_run(uint32_t block, bool force) {
+    wanted_block = block;
+    return session(force, show_block, false);
 }

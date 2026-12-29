@@ -171,7 +171,7 @@ Result, 2026-12-28, firmware 0.2, Z100P2 plugged directly into J1: pass, 6 of 6 
 
 `zip` finds the drive and reads its ID. It never touches a disk, and no disk is needed.
 
-**With the drive attached, use only `zip`, `info`, `status` and `leds`.** `walk`, `pattern`, `scan`, `dir out` and `ctrl` toggle the lines without following the drive's protocol.
+**With the drive attached, use only `zip`, `disk`, `read`, `info`, `status` and `leds`.** `walk`, `pattern`, `scan`, `dir out` and `ctrl` toggle the lines without following the drive's protocol.
 
 1. Remove all jumpers and unplug the breakout. With nothing attached, `zip` says `error: no drive answered; ... (status 0x78)`.
 2. Unplug USB and the drive's power. Plug J1 into the drive's port marked "zip" (the one with pins) and support the board. If the hex posts stop it seating, remove J1's.
@@ -193,6 +193,21 @@ ok
 | `PPA interface found, but no drive selected` | Power-cycle the drive and try again |
 | `stopped at <step>: ..., status 0x..` | Note the whole line. The breakout with all its caps on can go in between for a logic analyzer |
 | `control -> data link seen` | A jumper is still fitted. If none is, power-cycle the drive, or use `zip force` |
+
+## Disk check (`disk`, `read`)
+
+Both commands are read-only: the firmware has no write, format or eject command. Use a **Zip 100** disk (a Zip 100 drive ejects 250MB disks at once).
+
+1. With `zip` working, insert the disk and run `disk`. Expect `Size: 196608 blocks of 512 bytes (100 MB)`.
+2. Run `read 0` five times. Every dump must match. A PC-formatted disk has `55 AA` as the last two bytes.
+3. `read 196607` prints the last block; `read 196608` is refused.
+4. Eject the disk with the button on the drive and run `disk`. Expect `error: no disk in the drive`.
+
+| Message | Look at |
+|---|---|
+| `the two reads differ` | The connection between J1 and the drive |
+| `drive reports a disk read error` | The disk: try another block, then another disk |
+| `drive reports ... (sense k/aa/qq)` | Note the whole line |
 
 ## Reading scan output
 

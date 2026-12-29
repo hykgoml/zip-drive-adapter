@@ -244,7 +244,189 @@ static void test_refused_after_fault(void) {
 static void test_help_and_version(void) {
     setup();
     CHECK_CONTAINS(run("help"), "  zip [force]");
-    CHECK_CONTAINS(run("info"), "zipbridge bring-up 0.2,");
+    CHECK_CONTAINS(run("info"), "zipbridge bring-up 0.3,");
+}
+
+/* ---- disk and read ---- */
+
+#define DISK_GOOD "Disk: ready\nSize: 196608 blocks of 512 bytes (100 MB)\nok\n"
+
+static void test_disk_ready(void) {
+    setup();
+    CHECK(strcmp(run("disk"), DISK_GOOD) == 0); /* the reset's unit attention is not shown */
+    check_released();
+    CHECK(strcmp(run("disk"), DISK_GOOD) == 0);
+    check_released();
+}
+
+static void test_no_disk(void) {
+    setup();
+    fake_zip.no_disk = true;
+    CHECK_CONTAINS(run("disk"), "error: no disk in the drive\n");
+    CHECK_CONTAINS(run("read 0"), "error: no disk in the drive\n");
+    CHECK(fake_zip_reads() == 0);
+    check_released();
+}
+
+static void test_waits_for_spin_up(void) {
+    setup();
+    fake_zip.spun_up_at = fake_now() + 2000000;
+    fake_zip.busy_answers = 2;
+    CHECK(strcmp(run("disk"), "waiting for the disk to spin up\n" DISK_GOOD) == 0);
+    check_released();
+}
+
+static void test_never_spins_up(void) {
+    setup();
+    fake_zip.spun_up_at = UINT64_MAX;
+    uint64_t t0 = fake_now();
+    CHECK_CONTAINS(run("disk"), "error: the disk is still spinning up; try again\n");
+    CHECK(fake_now() - t0 > 14000000 && fake_now() - t0 < 17000000);
+    check_released();
+}
+
+static void test_always_busy(void) {
+    setup();
+    fake_zip.busy_answers = 100000;
+    CHECK_CONTAINS(run("disk"), "error: SCSI status 0x08\n");
+    check_released();
+}
+
+static void test_other_sense_from_ready(void) {
+    setup();
+    memcpy(fake_zip.ready_sense, "\x02\x04\x02", 3);
+    CHECK_CONTAINS(run("disk"), "error: drive reports not ready (sense 2/04/02)\n");
+    check_released();
+}
+
+static void test_key_cancels_spin_up_wait(void) {
+    setup();
+    fake_zip.spun_up_at = UINT64_MAX;
+    key_at = fake_now() + 3000000;
+    fake_on_op = key_later;
+    uint64_t t0 = fake_now();
+    CHECK_CONTAINS(run("disk"), "error: cancelled\n");
+    CHECK(fake_now() - t0 < 3100000);
+    check_released();
+}
+
+static void check_dump(uint32_t block) {
+    char want[120], *p = want;
+    for (int off = 0; off < 512; off += 0x1F0) { /* first and last line */
+        p = want + snprintf(want, sizeof want, "\n%04X ", (unsigned)off);
+        for (int i = 0; i < 16; i++) p += snprintf(p, (size_t)(want + sizeof want - p), " %02X", fake_zip_disk_byte(block, off + i));
+        p += snprintf(p, (size_t)(want + sizeof want - p), "  ");
+        for (int i = 0; i < 16; i++) {
+            uint8_t b = fake_zip_disk_byte(block, off + i);
+            *p++ = b >= 0x20 && b <= 0x7E ? (char)b : '.';
+        }
+        strcpy(p, "\n");
+        CHECK_CONTAINS(fake_io_output(), want);
+    }
+}
+
+static void test_read_block(void) {
+    static const uint32_t BLOCKS[] = {0, 1, 65536 + 258, 196607};
+    setup();
+    for (int i = 0; i < 4; i++) {
+        char cmd[32], head[48];
+        snprintf(cmd, sizeof cmd, "read %u", (unsigned)BLOCKS[i]);
+        snprintf(head, sizeof head, "Block %u of 196608\n0000  ", (unsigned)BLOCKS[i]);
+        CHECK(strncmp(run(cmd), head, strlen(head)) == 0);
+        check_dump(BLOCKS[i]);
+        CHECK_CONTAINS(fake_io_output(), "\nboth reads match\nok\n");
+        int lines = 0;
+        for (const char *s = fake_io_output(); *s; s++) lines += *s == '\n';
+        CHECK(lines == 1 + 32 + 2);
+        check_released();
+    }
+    CHECK(fake_zip_reads() == 8);
+}
+
+static void test_read_past_end(void) {
+    setup();
+    CHECK_CONTAINS(run("read 196608"), "error: block 196608 is past the end (last block is 196607)\n");
+    CHECK(fake_zip_reads() == 0);
+    check_released();
+}
+
+static void test_reads_differ(void) {
+    setup();
+    fake_zip.corrupt_read = 2;
+    CHECK_CONTAINS(run("read 0"), "error: the two reads differ, first at byte 300; check the connection\n");
+    CHECK_LACKS(fake_io_output(), "0000  ");
+    check_released();
+}
+
+static void test_read_error(void) {
+    setup();
+    memcpy(fake_zip.read_sense, "\x03\x11\x00", 3);
+    CHECK_CONTAINS(run("read 7"), "error: drive reports a disk read error (sense 3/11/00)\n");
+    CHECK_LACKS(fake_io_output(), "0000  ");
+    check_released();
+}
+
+static void test_short_block(void) {
+    setup();
+    fake_zip.read_len = 100;
+    CHECK_CONTAINS(run("read 7"), "error: short reply: 100 of 512 bytes\n");
+    check_released();
+}
+
+static void test_other_block_size(void) {
+    setup();
+    fake_zip.block_size = 2048;
+    CHECK_CONTAINS(run("disk"), "Size: 196608 blocks of 2048 bytes (402 MB)\n");
+    CHECK_CONTAINS(run("read 0"), "error: unsupported block size: 2048 bytes\n");
+    CHECK(fake_zip_reads() == 0);
+    check_released();
+}
+
+static void test_read_stops_mid_block_then_works(void) {
+    stop_at(ZIP_DATA, 200, true);
+    fake_zip.stop_op = 0x28;
+    CHECK_CONTAINS(run("read 0"), "error: stopped at data: unexpected phase, status 0xC0\n");
+    CHECK(fake_zip_reads() == 1);
+    check_released();
+    fake_zip.stop = false;
+    CHECK_CONTAINS(run("read 0"), "both reads match");
+    check_released();
+}
+
+static void test_key_cancels_mid_read_then_works(void) {
+    stop_at(ZIP_DATA, 200, false);
+    fake_zip.stop_op = 0x28;
+    key_at = fake_now() + 1000000;
+    fake_on_op = key_later;
+    CHECK_CONTAINS(run("read 0"), "error: cancelled\n");
+    CHECK(fake_zip_reads() == 1);
+    check_released();
+    fake_zip.stop = false;
+    CHECK(strcmp(run("disk"), DISK_GOOD) == 0);
+    check_released();
+}
+
+static void test_disk_and_read_without_a_drive(void) {
+    bare_board();
+    CHECK_CONTAINS(run("disk"), "error: no drive answered");
+    CHECK_CONTAINS(run("read 0"), "error: no drive answered");
+    fake_jumper(1, 6);
+    CHECK_CONTAINS(run("disk"), "error: control -> data link seen");
+    CHECK_CONTAINS(run("read 0"), "error: control -> data link seen");
+    CHECK_CONTAINS(run("disk force"), "force: jumper check skipped\n");
+    CHECK_CONTAINS(run("read 0 force"), "force: jumper check skipped\n");
+    check_safe();
+}
+
+static void test_disk_and_read_arguments(void) {
+    setup();
+    CHECK_CONTAINS(run("disk 1"), "error: the only argument is 'force'");
+    CHECK_CONTAINS(run("read"), "error: missing block number");
+    CHECK_CONTAINS(run("read x"), "error: block must be a decimal number");
+    CHECK_CONTAINS(run("read -1"), "error: block must be a decimal number");
+    CHECK_CONTAINS(run("read 4294967296"), "error: block must be a decimal number");
+    CHECK_CONTAINS(run("read 0 1"), "error: after the block only 'force' is allowed");
+    CHECK(fake_zip_selects() == 0);
 }
 
 int main(void) {
@@ -269,5 +451,22 @@ int main(void) {
     RUN(test_bad_arguments);
     RUN(test_refused_after_fault);
     RUN(test_help_and_version);
+    RUN(test_disk_ready);
+    RUN(test_no_disk);
+    RUN(test_waits_for_spin_up);
+    RUN(test_never_spins_up);
+    RUN(test_always_busy);
+    RUN(test_other_sense_from_ready);
+    RUN(test_key_cancels_spin_up_wait);
+    RUN(test_read_block);
+    RUN(test_read_past_end);
+    RUN(test_reads_differ);
+    RUN(test_read_error);
+    RUN(test_short_block);
+    RUN(test_other_block_size);
+    RUN(test_read_stops_mid_block_then_works);
+    RUN(test_key_cancels_mid_read_then_works);
+    RUN(test_disk_and_read_without_a_drive);
+    RUN(test_disk_and_read_arguments);
     return test_report();
 }

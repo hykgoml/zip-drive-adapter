@@ -27,10 +27,11 @@ void ppa_set_cancel(ppa_cancel_fn fn); /* NULL = never */
 
 ppa_err_t ppa_probe(void); /* is a PPA chip there? If so, also resets the drive */
 
-/* One SCSI command at `id`. *got = data bytes stored. After an error past
+/* One SCSI command at `id`. *got = data bytes stored. timeout_ms limits the
+ * wait for the first data or status byte, and for each later data byte. After an error past
  * selection the drive is reset, so the next command starts clean. */
-ppa_err_t ppa_command(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint8_t *in, size_t cap,
-                      size_t *got, uint8_t *scsi_status);
+ppa_err_t ppa_command(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint32_t timeout_ms, uint8_t *in,
+                      size_t cap, size_t *got, uint8_t *scsi_status);
 
 /* Where the last call stopped, and the last status register seen there. */
 const char *ppa_last_step(void);

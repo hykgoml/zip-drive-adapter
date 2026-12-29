@@ -1,6 +1,7 @@
 #include "ppa.h"
 
 #include "bus.h"
+#include "gpio_hal.h"
 #include "ppa_port.h"
 
 /* Status register, top bits: bit 7 = ready, bit 6 = target selected. */
@@ -12,7 +13,7 @@
 #define PHASE_STATUS  0xF0u /* drive has status to send */
 
 #define SELECT_US     5000u
-#define PHASE_US   1000000u /* command start, and each data byte */
+#define START_US   1000000u /* first command byte */
 #define BYTE_US      50000u /* between command bytes; optional message */
 #define POLLS_PER_CANCEL 2048u /* about 2-6 ms */
 
@@ -122,21 +123,23 @@ static bool select_id(uint8_t id) {
 
 /* Waits for the drive; *phase = top four status bits. */
 static ppa_err_t wait_ready(uint32_t us, uint8_t *phase) {
-    for (uint32_t t = 0; t <= us; t++) {
+    uint64_t start = hal_time_us();
+    for (uint32_t polls = 0;; polls++) {
+        bool last = hal_time_us() - start >= us; /* one more look after the limit */
         uint8_t r = status();
         if (bus_faulted()) return PPA_FAULT;
         if ((r & READY_MASK) == READY_MASK) {
             *phase = r & 0xF0u;
             return PPA_OK;
         }
-        if (t % POLLS_PER_CANCEL == 0 && cancelled()) return PPA_CANCELLED;
+        if (last) return PPA_TIMEOUT;
+        if (polls % POLLS_PER_CANCEL == 0 && cancelled()) return PPA_CANCELLED;
         bus_wait_us(1);
     }
-    return PPA_TIMEOUT;
 }
 
 /* Everything between selection and disconnect. */
-static ppa_err_t transact(const uint8_t *cdb, size_t cdb_len, uint8_t *in, size_t cap, size_t *got,
+static ppa_err_t transact(const uint8_t *cdb, size_t cdb_len, uint32_t timeout_us, uint8_t *in, size_t cap, size_t *got,
                           uint8_t *scsi_status) {
     ppa_err_t err;
     uint8_t phase;
@@ -144,14 +147,14 @@ static ppa_err_t transact(const uint8_t *cdb, size_t cdb_len, uint8_t *in, size_
     step = "command";
     ppa_port_ctrl(0xC);
     for (size_t i = 0; i < cdb_len; i++) {
-        if ((err = wait_ready(i == 0 ? PHASE_US : BYTE_US, &phase)) != PPA_OK) return err;
+        if ((err = wait_ready(i == 0 ? START_US : BYTE_US, &phase)) != PPA_OK) return err;
         if ((phase & 0x50u) != 0x40u) return PPA_BAD_PHASE; /* not taking bytes */
         byte_out(cdb[i]);
     }
 
     for (;;) {
         step = *got < cap ? "data" : "status";
-        if ((err = wait_ready(PHASE_US, &phase)) != PPA_OK) return err;
+        if ((err = wait_ready(timeout_us, &phase)) != PPA_OK) return err;
         if (phase == PHASE_STATUS) break;
         step = "data";
         if (phase != PHASE_DATA_IN) return PPA_BAD_PHASE;
@@ -166,8 +169,8 @@ static ppa_err_t transact(const uint8_t *cdb, size_t cdb_len, uint8_t *in, size_
     return err == PPA_TIMEOUT ? PPA_OK : err;
 }
 
-ppa_err_t ppa_command(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint8_t *in, size_t cap,
-                      size_t *got, uint8_t *scsi_status) {
+ppa_err_t ppa_command(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint32_t timeout_ms, uint8_t *in,
+                      size_t cap, size_t *got, uint8_t *scsi_status) {
     *got = 0;
     step = "select";
     if (bus_faulted()) return PPA_FAULT;
@@ -178,7 +181,7 @@ ppa_err_t ppa_command(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint8_t *i
         disconnect();
         return bus_faulted() ? PPA_FAULT : PPA_NO_TARGET;
     }
-    ppa_err_t err = cancelled() ? PPA_CANCELLED : transact(cdb, cdb_len, in, cap, got, scsi_status);
+    ppa_err_t err = cancelled() ? PPA_CANCELLED : transact(cdb, cdb_len, timeout_ms * 1000u, in, cap, got, scsi_status);
     if (err == PPA_OK) disconnect();
     else recover();
     return bus_faulted() ? PPA_FAULT : err;

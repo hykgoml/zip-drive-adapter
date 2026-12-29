@@ -57,7 +57,7 @@ DB25 pins 18–25 are GND.
 - **For v0.7 (silkscreen only):** resistor labels sit to the right of their part, inside the next one's outline; R16–R19 have no visible labels.
 - **Bring-up firmware: done.** It is in `firmware/` (PR #1).
   - It is a USB serial console for testing the board.
-  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `zip [force]` (find the Zip and read its ID), `help [scan]`.
+  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `zip [force]` (find the Zip and read its ID), `disk [force]`, `read <block> [force]`, `help [scan]`.
   - Source is portable C behind `gpio_hal.h` and `io.h`. The host tests (`firmware/test/`, ctest with ASan/UBSan; use `ctest -j8`) run it against a fake board, a fake serial port and a simulated Zip (`fake_zip`). The RP2350 build uses Pico SDK 2.3.1 with CMake and Ninja.
   - Bus safety:
     - Buffers stay off at power-up.
@@ -73,7 +73,10 @@ DB25 pins 18–25 are GND.
   - Layers: `ppa_port` (PC register values to pins, the only place that translates), `ppa` (driver, reusable in the bridge), `imm_probe`, `zip` (command).
   - Spec: `docs/superpowers/specs/2026-12-28-zip-inquiry-design.md`. Hardware steps: `firmware/BRINGUP.md`, "Zip drive check".
   - With a drive attached, don't use `walk`, `pattern`, `scan`, `dir out` or `ctrl`.
-- **Next:** reading disk blocks, then USB MSC.
+- **`disk` and `read` commands (firmware 0.3, branch `disk-read`, on top of `zip-inquiry`):** disk size and one-block dump, read-only. Passing against the simulated Zip; **not yet tried on the real drive**.
+  - `disk.c` (SCSI commands over `ppa`, reusable in the bridge); the commands are in `zip.c`. `fake_zip` flags any command outside the read-only set.
+  - Spec: `docs/superpowers/specs/2026-12-28-disk-read-design.md`. Hardware steps: `firmware/BRINGUP.md`, "Disk check".
+- **Next:** try `disk` and `read` on the real drive, then USB MSC.
 
 ## Firmware plan (bridge, not started)
 - PIO handles the parallel timing (nibble mode first, EPP later).

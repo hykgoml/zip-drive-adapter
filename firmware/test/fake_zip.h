@@ -28,6 +28,19 @@ typedef struct {
     size_t reply_len;
     uint8_t scsi_status;
     bool no_message;           /* go bus free right after the status byte */
+    int stop_op;               /* stop applies to this command only (-1 = any) */
+
+    /* The disk. */
+    bool no_disk;
+    uint32_t blocks;           /* default 196608 */
+    uint32_t block_size;       /* reported by READ CAPACITY (default 512) */
+    uint64_t spun_up_at;       /* until then: 2/04/01 */
+    int busy_answers;          /* answer this many TEST UNIT READYs with BUSY */
+    uint8_t read_sense[3];     /* key/asc/ascq: every READ fails with this */
+    uint8_t ready_sense[3];    /* the same for TEST UNIT READY */
+    unsigned read_delay_us;    /* before the first data byte of a READ */
+    int corrupt_read;          /* flip a bit in byte 300 of the nth READ (1 = first) */
+    size_t read_len;           /* bytes a READ returns (default 512) */
 } fake_zip_cfg_t;
 
 extern fake_zip_cfg_t fake_zip; /* change after fake_zip_attach */
@@ -42,6 +55,8 @@ bool fake_zip_connected(void);
 bool fake_zip_selected(void);         /* a command is unfinished: the SCSI bus is held */
 int fake_zip_resets(void);
 int fake_zip_selects(void);           /* selections of any ID */
-const uint8_t *fake_zip_cdb(void);    /* last complete 6-byte command */
+const uint8_t *fake_zip_cdb(void);    /* last complete command */
+int fake_zip_reads(void);             /* READ commands so far */
+uint8_t fake_zip_disk_byte(uint32_t block, int i); /* the disk's contents */
 
 #endif

@@ -32,7 +32,7 @@ static ppa_err_t inquiry(uint8_t id) {
     memset(buf, 0xEE, sizeof buf);
     got = 999;
     scsi = 0xFF;
-    return ppa_command(id, INQUIRY, sizeof INQUIRY, buf, sizeof buf, &got, &scsi);
+    return ppa_command(id, INQUIRY, sizeof INQUIRY, 1000, buf, sizeof buf, &got, &scsi);
 }
 
 static void check_released(void) {
@@ -185,6 +185,24 @@ static void test_wrong_phase_in_data(void) { check_failure(ZIP_DATA, 5, true, PP
 
 static void test_no_answer_after_data(void) { check_failure(ZIP_STATUS, 0, false, PPA_TIMEOUT, "status", 0x40); }
 
+static ppa_err_t slow_read(uint32_t timeout_ms) {
+    static const uint8_t READ[10] = {0x28, 0, 0, 0, 0, 5, 0, 0, 1, 0};
+    static uint8_t block[512];
+    setup();
+    fake_zip.read_delay_us = 1500000;
+    ppa_err_t err = ppa_command(6, READ, sizeof READ, timeout_ms, block, sizeof block, &got, &scsi);
+    CHECK(err != PPA_OK || (got == 512 && scsi == 0 && block[7] == fake_zip_disk_byte(5, 7)));
+    check_released();
+    return err;
+}
+
+static void test_reply_within_a_longer_limit(void) { CHECK(slow_read(3000) == PPA_OK); }
+
+static void test_limit_is_measured_by_the_clock(void) {
+    CHECK(slow_read(500) == PPA_TIMEOUT);
+    CHECK(fake_now() < 600000);
+}
+
 static void test_too_much_data(void) {
     setup();
     fake_zip.reply_len = 40;
@@ -284,6 +302,8 @@ int main(int argc, char **argv) {
     PART(test_wrong_phase_in_command);
     PART(test_wrong_phase_in_data);
     PART(test_too_much_data);
+    PART(test_reply_within_a_longer_limit);
+    PART(test_limit_is_measured_by_the_clock);
     PART(test_cancel_during_wait);
     PART(test_cancel_before_start);
     PART(test_probe_frees_a_stuck_drive);
