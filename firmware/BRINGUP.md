@@ -225,6 +225,8 @@ Result, 2026-12-28, firmware 0.5, Z100P2 J.03: pass, 12 runs. Answers are in the
 
 ## Rescue settings check (`rescue check`)
 
+Result, 2026-12-28, firmware 0.6, Z100P2 J.03: pass, 3 of 3 runs; a reset restores the original settings.
+
 `rescue check` turns off the drive's replacing of weak blocks, sets 3 read retries, reads block 0, then resets the drive and makes sure that the original settings are back. Nothing is saved in the drive and nothing is written to the disk.
 
 1. Use a Zip 100 disk whose contents don't matter. Run `features`.

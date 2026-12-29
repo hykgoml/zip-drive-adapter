@@ -1,6 +1,6 @@
 # Rescue mode: image a failing Zip disk as gently as possible
 
-Date: 2026-12-28. Status: design approved in conversation; step 1 being implemented on branch rescue.
+Date: 2026-12-28. Status: design approved in conversation; step 1 done on branch rescue and working on the real drive.
 
 ## Purpose
 
@@ -71,5 +71,7 @@ CDB `15 10 00 00 14 00` (PF = 1, SP = 0, 20 bytes). Data: header `00 00 00 08`, 
 Refused commands (WRITE 6/10/12, FORMAT, MODE SELECT with SP, WRITE BUFFER, REASSIGN, 0C, 0D and wrong lengths) cause no activity on the port. Exact bytes of the settings sent. Each error above, cancel and USB disconnect at different moments, link errors while sending; after each, the simulated drive has its original settings.
 
 ### Hardware check
+
+Result, 2026-12-28, firmware 0.6, Z100P2 J.03: pass, 3 of 3 runs. The drive took `88 03`, read block 0 with it, and **a reset restored `C8 16` each time**. Everything else in `features` was unchanged, spare counts included.
 
 With an expendable disk: `features`, `rescue check` three times, `features` (page 01 must read `C8 16` and the spare counts must not have changed), `read 0`.

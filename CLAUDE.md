@@ -80,7 +80,7 @@ DB25 pins 18–25 are GND.
   - `features.c`; `zip_session.h` is what the drive commands share. Spec with research, sources and results: `docs/superpowers/specs/2026-12-28-features-design.md`.
   - Zip drives replace weak blocks with spares **even while reading**, so read failing disks as little as possible.
   - Never send unknown opcodes to the drive: one could format the disk or damage the drive's firmware.
-- **Rescue mode, step 1 (firmware 0.6, branch `rescue`, on top of `features`):** `rescue check` changes the read settings for the session (ARRE off, 3 retries), checks them and restores the originals. Passing against the simulated Zip; **not yet tried on the real drive**.
+- **Rescue mode, step 1 (firmware 0.6, branch `rescue`, on top of `features`):** `rescue check` changes the read settings for the session (ARRE off, 3 retries), checks them and restores the originals. Works on the real drive (2026-12-28, 3 of 3 runs); a reset alone restores the settings.
   - `ppa.c` has a list of allowed commands (`allowed`, `allowed_out`) and refuses all others. Never add a write or format there for rescue work.
   - Spec with all four steps: `docs/superpowers/specs/2026-12-28-rescue-design.md`.
 - **Next:** rescue step 2 (imaging a healthy disk to the Mac), later USB MSC (read-only first).
