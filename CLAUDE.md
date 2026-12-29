@@ -24,7 +24,7 @@ Goal: plug a **parallel-port Iomega Zip 100** into a modern machine over USB. A 
 | R9–R13 | 10k | Status pull-ups to 3V3 |
 | R14–R15 | 10k | OE# pull-ups (buffers disabled at boot) |
 | C1–C3 | 100nF | Decoupling |
-| D1–D4 | 3mm LED, THT | PWR (green), READY (yellow), READ (green), WRITE (red). Avoid blue/white: their Vf is too high for 3.3V |
+| D1–D4 | 3mm LED, THT | PWR (green), READY (yellow), READ (green), WRITE (red). 2.0–2.2V types are most predictable; 3.0–3.2V types (blue, white, many kit greens) are safe but vary in brightness |
 | R16–R19 | 470Ω | LED series resistors (standing / vertical mount, 2.54mm pitch); about 2–3mA each |
 | J1 | DB25 female, right angle | Takes the Zip's original M-M cable |
 
@@ -51,7 +51,27 @@ All LVC245s run on 3V3 (inputs are 5V-tolerant). Use DIP sockets.
 | GP22 | READY LED D2 (high = on) | — |
 DB25 pins 18–25 are GND.
 
-## Firmware plan (not started)
+## Status (2026-12-28)
+- **Hardware:** the first v0.6 board is assembled and passed `walk` and loopback passes A–D, with no board faults found. Results are in `firmware/BRINGUP.md`. Copper is frozen: any board fix goes into v0.7.
+- **Still open from bring-up:** `pattern` with a logic analyzer (step 8), and confirming by eye that the READ and WRITE LEDs light.
+- **For v0.7 (silkscreen only):** resistor labels sit to the right of their part, inside the next one's outline; R16–R19 have no visible labels.
+- **Bring-up firmware: done.** It is in `firmware/` (PR #1).
+  - It is a USB serial console for testing the board. It does not talk to the Zip yet.
+  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `help [scan]`.
+  - Source is portable C behind `gpio_hal.h` and `io.h`. The host tests (`firmware/test/`, 6 ctest suites with ASan/UBSan) run it against a fake board and a fake serial port. The RP2350 build uses Pico SDK 2.3.1 with CMake and Ninja.
+  - Bus safety:
+    - Buffers stay off at power-up.
+    - The data direction changes only while the data buffer is off (OE# high).
+    - `scan` samples with interrupts off, so lines fight for at most about 10 µs.
+    - If two outputs are driving against each other, the bus is shut off; this fault stays set until cleared.
+    - The bus is also shut off when USB disconnects.
+    - `walk`, `pattern` and `dir out` first check for control→data jumpers and refuse if they find any; `force` skips the check.
+  - Design docs:
+    - `docs/superpowers/specs/2026-11-25-bringup-firmware-design.md`
+    - `docs/superpowers/plans/2026-11-26-bringup-firmware.md`
+- **Next:** the real bridge firmware, below. Start with detecting the Zip and reading its ID over PPA, before any USB MSC work. Don't connect the Zip while the bring-up firmware is loaded.
+
+## Firmware plan (bridge, not started)
 - PIO handles the parallel timing (nibble mode first, EPP later).
 - TinyUSB MSC presents the device to the host; its SCSI commands are translated into PPA-wrapped SCSI to the drive.
 - Port the PPA connect/select/handshake sequences from `ppa.c`.
