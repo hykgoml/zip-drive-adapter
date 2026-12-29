@@ -71,7 +71,7 @@ Every part is through-hole. The same list is in [BOM.md](BOM.md), with more note
 | 3 | — | M3 standoff + screw | — | Optional: mounting holes H1–H3 · [Amazon](https://www.amazon.com/dp/B0F297R23T) |
 | 1 | — | PCB | v0.6, black mask / yellow silk | See [ORDERING.md](ORDERING.md) |
 
-You also need the Zip's original DB25 male–male cable, a micro-USB cable, and the Zip's own power supply. LEDs rated 2.0–2.2V are the most predictable; 3.0–3.2V types should light but vary in brightness (see [BOM.md](BOM.md)). The GPIO map is in [CLAUDE.md](CLAUDE.md#gpio-map).
+The board plugs straight into the Zip's port marked "zip", which has pins (checked on a Z100P2); a straight-through DB25 male–female cable also works. You also need a micro-USB cable and the Zip's own power supply. LEDs rated 2.0–2.2V are the most predictable; 3.0–3.2V types should light but vary in brightness (see [BOM.md](BOM.md)). The GPIO map is in [CLAUDE.md](CLAUDE.md#gpio-map).
 
 **Status LEDs** are on the right edge. PWR is lit whenever the board has 3.3V. READY, READ and WRITE are driven by the firmware.
 

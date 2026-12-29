@@ -26,7 +26,7 @@ Goal: plug a **parallel-port Iomega Zip 100** into a modern machine over USB. A 
 | C1–C3 | 100nF | Decoupling |
 | D1–D4 | 3mm LED, THT | PWR (green), READY (yellow), READ (green), WRITE (red). 2.0–2.2V types are most predictable; 3.0–3.2V types (blue, white, many kit greens) are safe but vary in brightness |
 | R16–R19 | 470Ω | LED series resistors (standing / vertical mount, 2.54mm pitch); about 2–3mA each |
-| J1 | DB25 female, right angle | Takes the Zip's original M-M cable |
+| J1 | DB25 female, right angle | Plugs directly into the Zip's "zip" port, which is male (checked on a Z100P2), or through a straight-through male–female cable |
 
 All LVC245s run on 3V3 (inputs are 5V-tolerant). Use DIP sockets.
 

@@ -29,7 +29,7 @@ For the LEDs, parts rated 2.0–2.2V (red, yellow, orange, yellow-green/chartreu
 | 2 | 1×20 female header, 2.54mm | Optional: makes the Pico removable. Otherwise solder the Pico directly with its male headers |
 | 2 | 1×20 male header, 2.54mm | For the Pico, if it didn't come with headers fitted |
 | 3 | M3 standoff + screw | Optional: for mounting holes H1–H3 (3.2mm) |
-| 1 | DB25 male–male cable | The Zip drive's original parallel cable plugs into J1 |
+| 1 | DB25 male–female cable, straight-through, all 25 wires | Optional: J1 also plugs directly into the drive's "zip" port, which has pins (checked on a Z100P2). Remove J1's hex posts if they stop it seating fully |
 | 1 | Micro-USB cable | The Pico 2 has a micro-USB port; it powers the board and carries data |
 
 The parallel Zip drive needs its own power supply; this board does not power it.
