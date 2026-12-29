@@ -44,6 +44,7 @@ void bus_irq_restore(uint32_t state);
 /* Fault: all three buffers off, direction in, handler called once. Sticky
  * until bus_init (power cycle); bus calls that change pins do nothing. */
 void bus_set_fault_handler(bus_fault_fn fn);
+void bus_fault(const char *why); /* for layers above bus that detect an unsafe request */
 bool bus_faulted(void);
 const char *bus_fault_reason(void);
 

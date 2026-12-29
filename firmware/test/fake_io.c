@@ -8,7 +8,7 @@
 
 static char in_buf[4096];
 static size_t in_head, in_len;
-static char out_buf[65536];
+static char out_buf[262144];
 static size_t out_len;
 static int idle_limit, idle_count;
 static uint64_t poll_t[4096];
@@ -53,9 +53,10 @@ int io_getc(void) {
     return -1;
 }
 
-void io_write(const char *s) {
+void io_write(const char *s) { io_write_raw(s, strlen(s)); }
+
+void io_write_raw(const void *s, size_t n) {
     assert(fake_irq_depth() == 0); /* real USB output must not run with interrupts off */
-    size_t n = strlen(s);
     if (n > sizeof out_buf - 1 - out_len) n = sizeof out_buf - 1 - out_len;
     memcpy(out_buf + out_len, s, n);
     out_len += n;
@@ -63,6 +64,7 @@ void io_write(const char *s) {
 }
 
 const char *fake_io_output(void) { return out_buf; }
+size_t fake_io_output_len(void) { return out_len; }
 
 void fake_io_clear_output(void) {
     out_len = 0;

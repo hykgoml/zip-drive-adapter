@@ -7,18 +7,41 @@ enable_testing()
 set(SRC_DIR ${CMAKE_CURRENT_LIST_DIR}/../src)
 
 # Firmware sources under test and test programs. Each task adds to these lists.
-set(FW_SRC board.c bus.c leds.c console.c exercise.c scan.c)
-set(TESTS fake bus leds console exercise scan)
+set(FW_SRC board.c bus.c leds.c console.c exercise.c scan.c ppa_port.c ppa.c imm_probe.c disk.c zip.c features.c mode_page.c rescue.c)
+set(TESTS fake bus leds console exercise scan ppa_port ppa imm_probe disk zip features rescue)
 
-add_compile_options(-Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer)
+add_compile_options(-Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer)
 add_link_options(-fsanitize=address,undefined)
 
 list(TRANSFORM FW_SRC PREPEND ${SRC_DIR}/)
-add_library(fw_core STATIC ${FW_SRC} fake_board.c fake_io.c)
+add_library(fw_core STATIC ${FW_SRC} fake_board.c fake_io.c fake_zip.c)
 target_include_directories(fw_core PUBLIC ${SRC_DIR} ${CMAKE_CURRENT_LIST_DIR})
 
 foreach(t ${TESTS})
     add_executable(test_${t} test_${t}.c)
     target_link_libraries(test_${t} fw_core)
-    add_test(NAME ${t} COMMAND test_${t})
+    if(NOT t STREQUAL ppa AND NOT t STREQUAL rescue)
+        add_test(NAME ${t} COMMAND test_${t})
+    endif()
 endforeach()
+# Slow (simulated 1 s timeouts): run in parts, so ctest -j helps.
+foreach(i RANGE 5)
+    add_test(NAME ppa_${i} COMMAND test_ppa ${i} 6)
+    add_test(NAME rescue_${i} COMMAND test_rescue ${i} 6)
+endforeach()
+
+# The real firmware code behind a pseudo-terminal, for tools/test_zipimage.py.
+add_executable(sim_board sim_board.c)
+target_link_libraries(sim_board fw_core)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+    # One entry per test, so that ctest -j runs them side by side.
+    set(ZIPIMAGE_TESTS ${CMAKE_CURRENT_LIST_DIR}/../../tools/test_zipimage.py)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ZIPIMAGE_TESTS})
+    file(STRINGS ${ZIPIMAGE_TESTS} lines REGEX "^    def test_")
+    foreach(line ${lines})
+        string(REGEX REPLACE "^    def (test_[a-z0-9_]+).*" "\\1" name "${line}")
+        add_test(NAME zipimage_${name} COMMAND ${Python3_EXECUTABLE} ${ZIPIMAGE_TESTS} -k ${name})
+        set_tests_properties(zipimage_${name} PROPERTIES TIMEOUT 60 ENVIRONMENT "SIM_BOARD=$<TARGET_FILE:sim_board>")
+    endforeach()
+endif()

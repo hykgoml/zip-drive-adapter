@@ -165,6 +165,76 @@ scan: 4 links, 0 possible shorts, 5 stuck
 
 Each scan output starts with the jumper rules. The **unwired data lines** (the `floating?` lines) may instead show `stuck low` or `stuck high`, which raises the "stuck" count in the summary. Everything else should match exactly.
 
+## Zip drive check (`zip`)
+
+Result, 2026-12-28, firmware 0.2, Z100P2 plugged directly into J1: pass, 6 of 6 runs identical (`IOMEGA`, `ZIP 100`, `J.03`, SCSI ID 6).
+
+`zip` finds the drive and reads its ID. It never touches a disk, and no disk is needed.
+
+**With the drive attached, use only `zip`, `disk`, `read`, `eject`, `features`, `rescue`, `info`, `status` and `leds`.** `walk`, `pattern`, `scan`, `dir out` and `ctrl` toggle the lines without following the drive's protocol.
+
+1. Remove all jumpers and unplug the breakout. With nothing attached, `zip` says `error: no drive answered; ... (status 0x78)`.
+2. Unplug USB and the drive's power. Plug J1 into the drive's port marked "zip" (the one with pins) and support the board. If the hex posts stop it seating, remove J1's.
+3. Power the drive, then plug in USB. Run `status`, then `zip`. Expect:
+
+```
+PPA interface: found
+Drive: SCSI ID 6
+Vendor: IOMEGA   Product: ZIP 100   Version: D.09
+ok
+```
+
+(The version may differ.) Run it five times; every run must match.
+
+| Message | Look at |
+|---|---|
+| `no drive answered` | Drive power, the right port, J1 fully seated |
+| `newer IMM drive found` | The drive needs the IMM protocol, which this firmware doesn't have yet |
+| `PPA interface found, but no drive selected` | Power-cycle the drive and try again |
+| `stopped at <step>: ..., status 0x..` | Note the whole line. The breakout with all its caps on can go in between for a logic analyzer |
+| `control -> data link seen` | A jumper is still fitted. If none is, power-cycle the drive, or use `zip force` |
+
+## Disk check (`disk`, `read`)
+
+Result, 2026-12-28, firmware 0.3, Z100P2, Mac-formatted Zip 100 disk: steps 1–3 pass. 196,608 blocks; `read 0` identical 5 of 5 times; the size in the disk's own block 0 and its partition map agree with the drive. Step 4 passes too, with `eject` (firmware 0.4).
+
+Both commands are read-only: the firmware has no write or format command. `eject` ejects the disk. The drive itself may still move weak blocks to its spare area while reading, so on a failing disk read as little as possible. Use a **Zip 100** disk (a Zip 100 drive ejects 250MB disks at once).
+
+1. With `zip` working, insert the disk and run `disk`. Expect `Size: 196608 blocks of 512 bytes (100 MB)`.
+2. Run `read 0` five times. Every dump must match. A PC-formatted disk has `55 AA` as the last two bytes; a Mac-formatted one starts with `45 52` (`ER`).
+3. `read 196607` prints the last block; `read 196608` is refused.
+4. Eject the disk (`eject`, or the button on the drive) and run `disk`. Expect `error: no disk in the drive`.
+
+| Message | Look at |
+|---|---|
+| `the two reads differ` | The connection between J1 and the drive |
+| `drive reports a disk read error` | The disk: try another block, then another disk |
+| `drive reports ... (sense k/aa/qq)` | Note the whole line |
+
+## What the drive supports (`features`)
+
+Result, 2026-12-28, firmware 0.5, Z100P2 J.03: pass, 12 runs. Answers are in the [spec](../docs/superpowers/specs/2026-12-28-features-design.md#results-on-the-real-drive). The defect list length varies between runs on this drive; everything else is identical.
+
+`features` sends 11 fixed queries that may matter for data recovery and prints the answers: health counters, retry settings, defect lists, raw reads. It writes nothing and changes no setting.
+
+1. Use a Zip 100 disk whose contents don't matter. Run `zip`, then `disk`.
+2. Run `features` twice. Both runs must give the same answers (except the defect list length), and the bad sector counts must not grow.
+3. Run `disk` and `read 0` again; both must still work.
+
+`not supported` and `no such page` are normal answers. If the command stops with an error, note the whole output.
+
+## Rescue settings check (`rescue check`)
+
+Result, 2026-12-28, firmware 0.6, Z100P2 J.03: pass, 3 of 3 runs; a reset restores the original settings.
+
+`rescue check` turns off the drive's replacing of weak blocks, sets 3 read retries, reads block 0, then resets the drive and makes sure that the original settings are back. Nothing is saved in the drive and nothing is written to the disk.
+
+1. Use a Zip 100 disk whose contents don't matter. Run `features`.
+2. Run `rescue check` three times. Expect `original settings are back` (or `original settings sent back`) each time.
+3. Run `features` again: the error recovery settings must be `C8 16` again and the spare counts unchanged. Then `read 0`.
+
+If it says `could not confirm the original settings` or `already on`, or if USB was unplugged while it ran, turn the drive's power off and on.
+
 ## Reading scan output
 
 | Line | Means |
@@ -181,3 +251,22 @@ Each scan output starts with the jumper rules. The **unwired data lines** (the `
 
 - Two outputs on one input whose fight reads as 1 look like an unwired input (`stuck high`).
 - A control output and a data output on one status pin show as a single link from the control output (it wins).
+
+## Disk copy check (`tools/zipimage.py`)
+
+Result, 2026-12-28, firmware 0.7, Z100P2 J.03: pass with a healthy disk. Two complete copies (196,608 blocks, 1,198 s each, 84 KB/s) are identical, block 0 matches `read 0`, and the settings and spare counts are unchanged. Interrupting and resuming was tested on another disk.
+
+That other disk has a bad spot in blocks 69504 to 69567: the drive answers 4/E1/00 (hardware error, code specific to Iomega, meaning unknown) with a click, twice in the same place. Block 69504 alone reads fine. The drive then copied the healthy disk without an error, so the fault is in the disk. **So key 4 can mean a bad spot, not only a broken drive.** Its defect list is about 1,900 bytes long; the healthy disk's is 176. It is a good test disk for step 3.
+
+Needs firmware 0.7 and a healthy, expendable disk. Close any serial terminal first; only one program can use the port.
+
+1. `features` and `read 0` on the console. Keep the output.
+2. `python3 tools/zipimage.py a.img`. Note the speed. Press Ctrl-C once partway, then run the same command again: it must go on where it stopped.
+3. `python3 tools/zipimage.py b.img`, without interrupting.
+4. `cmp a.img b.img` prints nothing, and both SHA-256 values are the same.
+5. The first 512 bytes of `a.img` (`xxd -l 512 a.img`) match `read 0`.
+6. `features` again: the settings (`C8 16`) and the spare sector counts are unchanged.
+
+Also check that `# zip serial:` in `a.img.map` is not blank; otherwise the program can't recognize the disk.
+
+If the program says the drive may still have the rescue settings, turn the drive's power off and on.

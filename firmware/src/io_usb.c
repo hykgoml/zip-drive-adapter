@@ -14,4 +14,10 @@ void io_write(const char *s) {
     fflush(stdout);
 }
 
+void io_write_raw(const void *data, size_t n) {
+    fflush(stdout);
+    stdio_put_string(data, (int)n, false, false); /* no newline added or translated */
+    stdio_flush();
+}
+
 bool io_connected(void) { return stdio_usb_connected(); }

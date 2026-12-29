@@ -26,7 +26,7 @@ Goal: plug a **parallel-port Iomega Zip 100** into a modern machine over USB. A 
 | C1–C3 | 100nF | Decoupling |
 | D1–D4 | 3mm LED, THT | PWR (green), READY (yellow), READ (green), WRITE (red). 2.0–2.2V types are most predictable; 3.0–3.2V types (blue, white, many kit greens) are safe but vary in brightness |
 | R16–R19 | 470Ω | LED series resistors (standing / vertical mount, 2.54mm pitch); about 2–3mA each |
-| J1 | DB25 female, right angle | Takes the Zip's original M-M cable |
+| J1 | DB25 female, right angle | Plugs directly into the Zip's "zip" port, which is male (checked on a Z100P2), or through a straight-through male–female cable |
 
 All LVC245s run on 3V3 (inputs are 5V-tolerant). Use DIP sockets.
 
@@ -56,9 +56,9 @@ DB25 pins 18–25 are GND.
 - **Still open from bring-up:** `pattern` with a logic analyzer (step 8), and confirming by eye that the READ and WRITE LEDs light.
 - **For v0.7 (silkscreen only):** resistor labels sit to the right of their part, inside the next one's outline; R16–R19 have no visible labels.
 - **Bring-up firmware: done.** It is in `firmware/` (PR #1).
-  - It is a USB serial console for testing the board. It does not talk to the Zip yet.
-  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `help [scan]`.
-  - Source is portable C behind `gpio_hal.h` and `io.h`. The host tests (`firmware/test/`, 6 ctest suites with ASan/UBSan) run it against a fake board and a fake serial port. The RP2350 build uses Pico SDK 2.3.1 with CMake and Ninja.
+  - It is a USB serial console for testing the board.
+  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `zip [force]` (find the Zip and read its ID), `disk [force]`, `read <block> [force]`, `eject [force]`, `features [force]`, `rescue <check|serve> [force]`, `help [scan]`.
+  - Source is portable C behind `gpio_hal.h` and `io.h`. The host tests (`firmware/test/`, ctest with ASan/UBSan; use `ctest -j8`) run it against a fake board, a fake serial port and a simulated Zip (`fake_zip`). The RP2350 build uses Pico SDK 2.3.1 with CMake and Ninja.
   - Bus safety:
     - Buffers stay off at power-up.
     - The data direction changes only while the data buffer is off (OE# high).
@@ -69,7 +69,24 @@ DB25 pins 18–25 are GND.
   - Design docs:
     - `docs/superpowers/specs/2026-11-25-bringup-firmware-design.md`
     - `docs/superpowers/plans/2026-11-26-bringup-firmware.md`
-- **Next:** the real bridge firmware, below. Start with detecting the Zip and reading its ID over PPA, before any USB MSC work. Don't connect the Zip while the bring-up firmware is loaded.
+- **`zip` command (firmware 0.2, branch `zip-inquiry`):** works on the user's real drive (2026-12-28, 6 of 6 runs): a Z100P2, **PPA**, SCSI ID 6, `IOMEGA` / `ZIP 100` / `J.03`. Later Zip 100s use IMM, which `zip` can identify but not talk to.
+  - Layers: `ppa_port` (PC register values to pins, the only place that translates), `ppa` (driver, reusable in the bridge), `imm_probe`, `zip` (command).
+  - Spec: `docs/superpowers/specs/2026-12-28-zip-inquiry-design.md`. Hardware steps: `firmware/BRINGUP.md`, "Zip drive check".
+  - With a drive attached, don't use `walk`, `pattern`, `scan`, `dir out` or `ctrl`.
+- **`disk` and `read` commands (firmware 0.3, branch `disk-read`, on top of `zip-inquiry`):** disk size and one-block dump, read-only. Works on the real drive (2026-12-28) with a Mac-formatted Zip 100 disk: 196,608 blocks, repeat reads identical. `eject` and `disk` with no disk also work.
+  - `disk.c` (SCSI commands over `ppa`, reusable in the bridge); the commands are in `zip.c`. `fake_zip` flags any command outside the read-only set plus eject. The drive's eject button is broken, so `eject` (firmware 0.4) is how the disk comes out.
+  - Spec: `docs/superpowers/specs/2026-12-28-disk-read-design.md`. Hardware steps: `firmware/BRINGUP.md`, "Disk check".
+- **`features` command (firmware 0.5, branch `features`, on top of `disk-read`):** 11 fixed queries about recovery features (health counters, retry settings, READ LONG and so on). Run on the real drive 12 times (2026-12-28). It supports READ LONG, READ BUFFER and defect lists, and says that replacement on read (ARRE), "return bad data" (TB), error correction (DCR) and retry counts can be changed.
+  - `features.c`; `zip_session.h` is what the drive commands share. Spec with research, sources and results: `docs/superpowers/specs/2026-12-28-features-design.md`.
+  - Zip drives replace weak blocks with spares **even while reading**, so read failing disks as little as possible.
+  - Never send unknown opcodes to the drive: one could format the disk or damage the drive's firmware.
+- **Rescue mode, step 1 (firmware 0.6, branch `rescue`, on top of `features`):** `rescue check` changes the read settings for the session (ARRE off, 3 retries), checks them and restores the originals. Works on the real drive (2026-12-28, 3 of 3 runs); a reset alone restores the settings.
+  - `ppa.c` has a list of allowed commands (`allowed`, `allowed_out`) and refuses all others. Never add a write or format there for rescue work.
+  - Spec with all four steps: `docs/superpowers/specs/2026-12-28-rescue-design.md`.
+- **Rescue mode, step 2 (firmware 0.7, branch `imaging`, on top of `rescue`):** `rescue serve` plus `tools/zipimage.py` copy a disk to an image on the Mac, resumable, with a ddrescue map. Works on the real drive (2026-12-28): two copies of a healthy disk are identical, 84 KB/s, 20 minutes per disk.
+  - A second disk has a bad spot in blocks 69504–69567 that gives sense 4/E1/00 (hardware error) and a click, although the drive is fine. The program stops at key 4; step 3 must handle this. Keep the disk for testing.
+  - The Mac program is Python standard library only. Its tests (`tools/test_zipimage.py`, part of ctest) run it against `sim_board`: the real firmware code and `fake_zip` behind a pseudo-terminal.
+- **Next:** rescue steps 3 and 4 (bad blocks, READ LONG), later USB MSC (read-only first).
 
 ## Firmware plan (bridge, not started)
 - PIO handles the parallel timing (nibble mode first, EPP later).

@@ -19,6 +19,8 @@ static void fault(const char *why) {
     if (fault_fn) fault_fn(why);
 }
 
+void bus_fault(const char *why) { fault(why); }
+
 void bus_set_fault_handler(bus_fault_fn fn) { fault_fn = fn; }
 bool bus_faulted(void) { return faulted; }
 const char *bus_fault_reason(void) { return faulted ? (fault_why ? fault_why : "?") : ""; }

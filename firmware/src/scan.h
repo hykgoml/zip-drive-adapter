@@ -32,7 +32,7 @@ bool scan_ctrl_to_data_present(void);
 /* The same check, for a command that is about to drive data. Returns NULL if
  * clear. Otherwise prints every link found on its own line and returns an error
  * message naming the first one (and how many more); force_hint adds the advice
- * to use 'walk force' / 'pattern force'. The message is in a static buffer. */
+ * to add 'force'. The message is in a static buffer. */
 const char *scan_ctrl_to_data_refusal(bool force_hint);
 
 const char *scan_run(void);               /* rules + measure + report (console) */
