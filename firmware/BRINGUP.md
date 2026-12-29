@@ -251,3 +251,16 @@ If it says `could not confirm the original settings` or `already on`, or if USB 
 
 - Two outputs on one input whose fight reads as 1 look like an unwired input (`stuck high`).
 - A control output and a data output on one status pin show as a single link from the control output (it wins).
+
+## Disk copy check (`tools/zipimage.py`)
+
+Needs firmware 0.7 and a healthy, expendable disk. Close any serial terminal first; only one program can use the port.
+
+1. `features` and `read 0` on the console. Keep the output.
+2. `python3 tools/zipimage.py a.img`. Note the speed. Press Ctrl-C once partway, then run the same command again: it must go on where it stopped.
+3. `python3 tools/zipimage.py b.img`, without interrupting.
+4. `cmp a.img b.img` prints nothing, and both SHA-256 values are the same.
+5. The first 512 bytes of `a.img` (`xxd -l 512 a.img`) match `read 0`.
+6. `features` again: the settings (`C8 16`) and the spare sector counts are unchanged.
+
+If the program says the drive may still have the rescue settings, turn the drive's power off and on.

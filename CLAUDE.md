@@ -57,7 +57,7 @@ DB25 pins 18–25 are GND.
 - **For v0.7 (silkscreen only):** resistor labels sit to the right of their part, inside the next one's outline; R16–R19 have no visible labels.
 - **Bring-up firmware: done.** It is in `firmware/` (PR #1).
   - It is a USB serial console for testing the board.
-  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `zip [force]` (find the Zip and read its ID), `disk [force]`, `read <block> [force]`, `eject [force]`, `features [force]`, `rescue check [force]`, `help [scan]`.
+  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `zip [force]` (find the Zip and read its ID), `disk [force]`, `read <block> [force]`, `eject [force]`, `features [force]`, `rescue <check|serve> [force]`, `help [scan]`.
   - Source is portable C behind `gpio_hal.h` and `io.h`. The host tests (`firmware/test/`, ctest with ASan/UBSan; use `ctest -j8`) run it against a fake board, a fake serial port and a simulated Zip (`fake_zip`). The RP2350 build uses Pico SDK 2.3.1 with CMake and Ninja.
   - Bus safety:
     - Buffers stay off at power-up.
@@ -83,7 +83,9 @@ DB25 pins 18–25 are GND.
 - **Rescue mode, step 1 (firmware 0.6, branch `rescue`, on top of `features`):** `rescue check` changes the read settings for the session (ARRE off, 3 retries), checks them and restores the originals. Works on the real drive (2026-12-28, 3 of 3 runs); a reset alone restores the settings.
   - `ppa.c` has a list of allowed commands (`allowed`, `allowed_out`) and refuses all others. Never add a write or format there for rescue work.
   - Spec with all four steps: `docs/superpowers/specs/2026-12-28-rescue-design.md`.
-- **Next:** rescue step 2 (imaging a healthy disk to the Mac), later USB MSC (read-only first).
+- **Rescue mode, step 2 (firmware 0.7, branch `imaging`, on top of `rescue`):** `rescue serve` plus `tools/zipimage.py` copy a disk to an image on the Mac, resumable, with a ddrescue map. Passing against the simulated drive; **not yet tried on the real drive**.
+  - The Mac program is Python standard library only. Its tests (`tools/test_zipimage.py`, part of ctest) run it against `sim_board`: the real firmware code and `fake_zip` behind a pseudo-terminal.
+- **Next:** rescue steps 3 and 4 (bad blocks, READ LONG), later USB MSC (read-only first).
 
 ## Firmware plan (bridge, not started)
 - PIO handles the parallel timing (nibble mode first, EPP later).
