@@ -7,14 +7,14 @@ enable_testing()
 set(SRC_DIR ${CMAKE_CURRENT_LIST_DIR}/../src)
 
 # Firmware sources under test and test programs. Each task adds to these lists.
-set(FW_SRC board.c bus.c leds.c console.c exercise.c scan.c ppa_port.c)
-set(TESTS fake bus leds console exercise scan ppa_port)
+set(FW_SRC board.c bus.c leds.c console.c exercise.c scan.c ppa_port.c ppa.c)
+set(TESTS fake bus leds console exercise scan ppa_port ppa)
 
 add_compile_options(-Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer)
 add_link_options(-fsanitize=address,undefined)
 
 list(TRANSFORM FW_SRC PREPEND ${SRC_DIR}/)
-add_library(fw_core STATIC ${FW_SRC} fake_board.c fake_io.c)
+add_library(fw_core STATIC ${FW_SRC} fake_board.c fake_io.c fake_zip.c)
 target_include_directories(fw_core PUBLIC ${SRC_DIR} ${CMAKE_CURRENT_LIST_DIR})
 
 foreach(t ${TESTS})
