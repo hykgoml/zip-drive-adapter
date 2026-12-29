@@ -42,7 +42,7 @@ The Linux code uses PC register values. A PC inverts some lines in hardware and 
 - The data direction is **out** for the whole conversation. Replies come over the status lines in nibble mode.
 - The drive drives the data lines only when told to send bytes: `c` with bit 0 set and bit 3 clear (/STROBE = 0 and /SELIN = 1). The code must never put such a value on the pins **while the data direction is out**; `ppa_port_ctrl` treats one as a bus fault.
 - The jumper check at the start of `zip` does pull /STROBE low alone, which is such a value, and it runs with the drive attached. That is safe: the data direction is still in, so nothing fights, and the control lines are back at rest before the direction goes out. If an earlier run was cut off mid-command (USB pulled), the drive may answer it on the data lines and cause a false jumper refusal; power-cycling the drive or `zip force` clears that.
-- After every data or control write, wait 1 µs. USB interrupts can only make delays longer, which the protocol allows. Interrupts stay on.
+- After every data or control write, wait 3 µs. The SDK's `busy_wait_us_32(n)` ends on the nth timer tick, so it only guarantees n−1 µs: a wait of 1 can be almost nothing, for example after a USB interrupt. 3 guarantees 2 µs. Longer delays are allowed by the protocol, so interrupts stay on.
 
 ## Sequences
 
@@ -105,7 +105,7 @@ It answers "connected" for s1/s2/s3 = B8/18/30, "disconnected" for B8/18/38, oth
 
 | File | Job | Depends on |
 |---|---|---|
-| `ppa_port.h/.c` | PC register values to and from pins; the 1 µs settle; the forbidden-value check | `bus` |
+| `ppa_port.h/.c` | PC register values to and from pins; the settle time; the forbidden-value check | `bus` |
 | `ppa.h/.c` | probe, command, recover. No printing, no INQUIRY knowledge | `ppa_port` |
 | `imm_probe.h/.c` | the IMM check | `ppa_port` |
 | `zip.h/.c` | the console command: jumper check, order of steps, INQUIRY decoding, messages | `ppa`, `imm_probe`, `scan`, `console`, `leds`, `bus`, `io` |
@@ -172,7 +172,7 @@ The firmware version becomes 0.2. `help` lists the command.
 
 Mac tests, run with ctest under ASan/UBSan like the existing suites.
 
-**`fake_zip`**: a simulated drive on the fake board's cable. It watches pin levels, not register values, so an error in the translation functions shows up as a failed test. It has a PPA mode and an IMM mode (IMM answers only the check), and can be told to stop answering at a chosen point. It records an error if the forbidden control value is on the pins while U1 is enabled with its direction out, or if the board sends a data or command byte while the drive is not asking for one. Once selected it keeps `r` bit 6 = 1, even across a disconnect, until the command completes or a reset pulse arrives. Tests clear the "stop answering" setting themselves before running a second command.
+**`fake_zip`**: a simulated drive on the fake board's cable. It watches pin levels, not register values, so an error in the translation functions shows up as a failed test. It has a PPA mode and an IMM mode (IMM answers only the check), and can be told to stop answering at a chosen point. It records an error if the forbidden control value is on the pins while U1 is enabled with its direction out, if the board sends a data or command byte while the drive is not asking for one, or if data or control lines change again less than 1 guaranteed µs after the last change. Once selected it keeps `r` bit 6 = 1, even across a disconnect, until the command completes or a reset pulse arrives. Tests clear the "stop answering" setting themselves before running a second command.
 
 It runs from the single `fake_on_op` hook, which fires on writes and delays but not on reads, and sets status levels with `fake_stuck`. Tests that need the hook too must chain to it.
 

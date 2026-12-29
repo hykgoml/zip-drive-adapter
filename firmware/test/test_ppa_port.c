@@ -54,14 +54,15 @@ static void test_data_levels(void) {
     for (unsigned k = 0; k < DATA_COUNT; k++) CHECK(fake_cable_level(DATA_DB25[k]) == (int)((0x8Fu >> k) & 1u));
 }
 
-static void test_writes_settle_1us(void) {
+/* A wait of n us only guarantees n-1 on the RP2350, so 1 is not enough. */
+static void test_writes_settle_at_least_1us(void) {
     setup();
     fake_log_clear();
     ppa_port_data(0x55);
     ppa_port_ctrl(0xC);
     CHECK(fake_log_len == 4);
-    CHECK(fake_log[1].op == FAKE_DELAY && fake_log[1].value == 1);
-    CHECK(fake_log[3].op == FAKE_DELAY && fake_log[3].value == 1);
+    CHECK(fake_log[1].op == FAKE_DELAY && fake_log[1].value >= 2);
+    CHECK(fake_log[3].op == FAKE_DELAY && fake_log[3].value >= 2);
 }
 
 static void test_drive_data_value_faults(void) {
@@ -102,7 +103,7 @@ int main(void) {
     RUN(test_status_patterns);
     RUN(test_status_nothing_attached);
     RUN(test_data_levels);
-    RUN(test_writes_settle_1us);
+    RUN(test_writes_settle_at_least_1us);
     RUN(test_drive_data_value_faults);
     RUN(test_drive_data_value_ok_with_direction_in);
     RUN(test_bus_fault_is_sticky);

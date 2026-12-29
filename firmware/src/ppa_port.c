@@ -5,9 +5,12 @@
 /* Register bits that a PC inverts between the register and the pin. */
 #define CTRL_INVERT 0x0Bu /* /STROBE, /AUTOFD, /SELIN */
 
+/* A wait of n us ends on the nth timer tick, so it only guarantees n-1. */
+#define SETTLE_US 3u
+
 void ppa_port_data(uint8_t v) {
     bus_data_write(v);
-    bus_wait_us(1);
+    bus_wait_us(SETTLE_US);
 }
 
 void ppa_port_ctrl(uint8_t c) {
@@ -16,7 +19,7 @@ void ppa_port_ctrl(uint8_t c) {
         return;
     }
     bus_ctrl_write((uint8_t)((c ^ CTRL_INVERT) & 0x0Fu));
-    bus_wait_us(1);
+    bus_wait_us(SETTLE_US);
 }
 
 uint8_t ppa_port_status(void) {

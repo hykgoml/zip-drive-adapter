@@ -163,10 +163,21 @@ static void test_unprintable_bytes_shown_as_dots(void) {
     check_released();
 }
 
-static void test_key_cancels_and_next_run_works(void) {
+static uint64_t key_at;
+static void key_later(const fake_call_t *c) {
+    if (key_at && fake_now() >= key_at) {
+        key_at = 0;
+        fake_io_push("x");
+    }
+    fake_zip_on_op(c);
+}
+
+static void test_key_cancels_mid_command_and_next_run_works(void) {
     stop_at(ZIP_DATA, 3, false);
-    fake_io_push("x");
+    key_at = fake_now() + 100000;
+    fake_on_op = key_later;
     CHECK_CONTAINS(run("zip"), "error: cancelled\n");
+    CHECK(fake_zip_selects() == 1 && fake_zip_resets() == 2); /* the probe's, then recovery */
     check_released();
     fake_zip.stop = false;
     CHECK(strcmp(run("zip"), GOOD) == 0);
@@ -250,7 +261,7 @@ int main(void) {
     RUN(test_reserved_scsi_status_bits_ignored);
     RUN(test_short_reply_message);
     RUN(test_unprintable_bytes_shown_as_dots);
-    RUN(test_key_cancels_and_next_run_works);
+    RUN(test_key_cancels_mid_command_and_next_run_works);
     RUN(test_key_cancels_the_pause_between_rounds);
     RUN(test_usb_disconnect_cancels);
     RUN(test_refused_with_jumper);

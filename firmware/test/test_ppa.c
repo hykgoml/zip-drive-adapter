@@ -1,5 +1,6 @@
 #include <stdlib.h>
 
+#include "board.h"
 #include "bus.h"
 #include "fake_board.h"
 #include "fake_zip.h"
@@ -81,8 +82,14 @@ static void test_probe_dead_cable(void) { /* every status line low: r = 0x80 */
 static void test_probe_does_not_reset_an_imm_drive(void) {
     bare_board();
     fake_zip_attach(ZIP_IMM);
+    fake_log_clear();
     CHECK(ppa_probe() == PPA_NOT_FOUND);
     CHECK(fake_zip_errors() == 0);
+    /* a reset pulse is /INIT and /SELIN low, /STROBE and /AUTOFD high */
+    for (int i = 0; i < fake_log_len; i++)
+        CHECK(!(fake_log[i].op == FAKE_PUT && fake_log[i].mask == CTRL_MASK &&
+                fake_log[i].value == (0x3u << PIN_CTRL_BASE)));
+    CHECK(!fake_log_overflow);
 }
 
 static void test_inquiry(void) {

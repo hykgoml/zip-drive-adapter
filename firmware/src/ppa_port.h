@@ -10,8 +10,8 @@
  * Control: bit 0 = strobe, 1 = autofd, 2 = init, 3 = selin.
  * Status:  bit 7 = not BUSY, 6 = /ACK, 5 = PE, 4 = SELECT, 3 = /ERROR. */
 
-void ppa_port_data(uint8_t v);  /* then 1 us settle */
-/* Then 1 us settle. Bit 0 set with bit 3 clear tells the drive to drive the
+void ppa_port_data(uint8_t v);  /* then at least 2 us settle */
+/* Then at least 2 us settle. Bit 0 set with bit 3 clear tells the drive to drive the
  * data lines: a bus fault while our data direction is out. */
 void ppa_port_ctrl(uint8_t c);
 uint8_t ppa_port_status(void);

@@ -25,6 +25,7 @@ static bool seq_disc[4];
 static uint8_t data_hist[6];  /* IMM: last distinct data values */
 static bool imm_selected;
 static uint64_t c8_since;
+static uint32_t settled;     /* guaranteed us since data or control last changed */
 static int resets, selects;
 static uint8_t done_cdb[6];
 static const char *last_error;
@@ -205,10 +206,15 @@ static uint8_t imm_status(void) {
 }
 
 void fake_zip_on_op(const fake_call_t *call) {
-    (void)call;
+    /* On the RP2350 a wait of n us only guarantees n-1. */
+    if (call->op == FAKE_DELAY && call->value > 0) settled += call->value - 1;
     if (!fake_u23_enabled()) return;
     uint8_t c = ctrl_now(), d = data_now();
     if (board_drives_data() && (c & 9) == 1) error("control value that makes the drive drive the data lines");
+    if (c != hist[4] || d != data_hist[5]) {
+        if (connected && settled < 1) error("signals changed again within 1 us");
+        settled = 0;
+    }
     if (d != data_hist[5]) {
         memmove(data_hist, data_hist + 1, 5);
         data_hist[5] = d;
@@ -241,6 +247,7 @@ void fake_zip_attach(fake_zip_kind_t k) {
     kind = k;
     memset(&st, 0, sizeof st);
     connected = imm_selected = false;
+    settled = 0;
     memset(hist, 0x4, sizeof hist);
     memset(seq, 0xFF, sizeof seq);
     memset(seq_disc, 0, sizeof seq_disc);
