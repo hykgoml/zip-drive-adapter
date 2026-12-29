@@ -13,6 +13,7 @@
 #include "io.h"
 #include "leds.h"
 #include "scan.h"
+#include "zip.h"
 
 #define CONSOLE_LINE_MAX 80
 #define MAX_ARGS 4
@@ -95,6 +96,7 @@ static const char *cmd_data(int argc, char **argv);
 static const char *cmd_walk(int argc, char **argv);
 static const char *cmd_pattern(int argc, char **argv);
 static const char *cmd_scan(int argc, char **argv);
+static const char *cmd_zip(int argc, char **argv);
 
 static const cmd_t CMDS[] = {
     {"help", "help [scan]", cmd_help, false},
@@ -108,6 +110,7 @@ static const cmd_t CMDS[] = {
     {"walk", "walk [ms] [force]  (100-10000, default 1000; no jumpers; force skips the jumper check)", cmd_walk, true},
     {"pattern", "pattern [force]  (no jumpers; force skips the jumper check)", cmd_pattern, true},
     {"scan", "scan  (loopback mapper; see 'help scan')", cmd_scan, true},
+    {"zip", "zip [force]  (find the Zip drive and read its ID; no jumpers; force skips the jumper check)", cmd_zip, true},
 };
 #define N_CMDS (sizeof CMDS / sizeof CMDS[0])
 
@@ -265,6 +268,11 @@ static const char *cmd_pattern(int argc, char **argv) {
     if (argc > 2) return "too many arguments";
     if (argc == 2 && strcmp(argv[1], "force") != 0) return "the only argument is 'force'";
     return exercise_pattern(argc == 2);
+}
+
+static const char *cmd_zip(int argc, char **argv) {
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "force") != 0)) return "the only argument is 'force'";
+    return zip_run(argc == 2);
 }
 
 static const char *cmd_scan(int argc, char **argv) {

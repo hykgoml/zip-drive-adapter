@@ -1,3 +1,5 @@
+#include <stdlib.h>
+
 #include "bus.h"
 #include "fake_board.h"
 #include "fake_zip.h"
@@ -250,30 +252,34 @@ static void test_bus_fault_ends_the_command(void) {
     CHECK(ppa_probe() == PPA_FAULT);
 }
 
-int main(void) {
-    RUN(test_probe_finds_drive_and_resets_it);
-    RUN(test_probe_nothing_attached);
-    RUN(test_probe_dead_cable);
-    RUN(test_probe_does_not_reset_an_imm_drive);
-    RUN(test_inquiry);
-    RUN(test_reply_bytes_survive_nibbles);
-    RUN(test_two_commands_in_a_row);
-    RUN(test_no_target_at_id);
-    RUN(test_short_reply_is_ok_with_count);
-    RUN(test_scsi_status_returned);
-    RUN(test_missing_message_is_ok);
-    RUN(test_slow_drive);
-    RUN(test_timeout_first_command_byte);
-    RUN(test_timeout_mid_command);
-    RUN(test_timeout_first_data_byte);
-    RUN(test_timeout_mid_data);
-    RUN(test_no_answer_after_data);
-    RUN(test_wrong_phase_in_command);
-    RUN(test_wrong_phase_in_data);
-    RUN(test_too_much_data);
-    RUN(test_cancel_during_wait);
-    RUN(test_cancel_before_start);
-    RUN(test_probe_frees_a_stuck_drive);
-    RUN(test_bus_fault_ends_the_command);
+/* The 1 s timeouts make this suite slow, so ctest runs it in parts:
+ * "test_ppa <part> <parts>"; no arguments = everything. */
+int main(int argc, char **argv) {
+    int part = argc == 3 ? atoi(argv[1]) : 0, parts = argc == 3 ? atoi(argv[2]) : 1, n = 0;
+#define PART(t) do { if (n++ % parts == part) RUN(t); } while (0)
+    PART(test_probe_finds_drive_and_resets_it);
+    PART(test_probe_nothing_attached);
+    PART(test_probe_dead_cable);
+    PART(test_probe_does_not_reset_an_imm_drive);
+    PART(test_inquiry);
+    PART(test_reply_bytes_survive_nibbles);
+    PART(test_two_commands_in_a_row);
+    PART(test_no_target_at_id);
+    PART(test_short_reply_is_ok_with_count);
+    PART(test_scsi_status_returned);
+    PART(test_missing_message_is_ok);
+    PART(test_slow_drive);
+    PART(test_timeout_first_command_byte);
+    PART(test_timeout_mid_command);
+    PART(test_timeout_first_data_byte);
+    PART(test_timeout_mid_data);
+    PART(test_no_answer_after_data);
+    PART(test_wrong_phase_in_command);
+    PART(test_wrong_phase_in_data);
+    PART(test_too_much_data);
+    PART(test_cancel_during_wait);
+    PART(test_cancel_before_start);
+    PART(test_probe_frees_a_stuck_drive);
+    PART(test_bus_fault_ends_the_command);
     return test_report();
 }

@@ -140,7 +140,7 @@ const char *scan_ctrl_to_data_refusal(bool force_hint) {
     if (n > 1) snprintf(more, sizeof more, " (+%d more)", n - 1);
     snprintf(msg, sizeof msg, "control -> data link seen: %s (pin %u) -> %s (pin %u)%s; remove all jumpers%s",
              CTRL_NAME[first_k], CTRL_DB25[first_k], DATA_NAME[first_i], DATA_DB25[first_i], more,
-             force_hint ? ", or use 'walk force' / 'pattern force' if none are fitted" : "");
+             force_hint ? ", or add 'force' if none are fitted" : "");
     return msg;
 }
 

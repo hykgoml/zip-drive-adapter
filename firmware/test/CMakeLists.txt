@@ -7,8 +7,8 @@ enable_testing()
 set(SRC_DIR ${CMAKE_CURRENT_LIST_DIR}/../src)
 
 # Firmware sources under test and test programs. Each task adds to these lists.
-set(FW_SRC board.c bus.c leds.c console.c exercise.c scan.c ppa_port.c ppa.c)
-set(TESTS fake bus leds console exercise scan ppa_port ppa)
+set(FW_SRC board.c bus.c leds.c console.c exercise.c scan.c ppa_port.c ppa.c imm_probe.c zip.c)
+set(TESTS fake bus leds console exercise scan ppa_port ppa imm_probe zip)
 
 add_compile_options(-Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer)
 add_link_options(-fsanitize=address,undefined)
@@ -20,5 +20,11 @@ target_include_directories(fw_core PUBLIC ${SRC_DIR} ${CMAKE_CURRENT_LIST_DIR})
 foreach(t ${TESTS})
     add_executable(test_${t} test_${t}.c)
     target_link_libraries(test_${t} fw_core)
-    add_test(NAME ${t} COMMAND test_${t})
+    if(NOT t STREQUAL ppa)
+        add_test(NAME ${t} COMMAND test_${t})
+    endif()
+endforeach()
+# Slow (simulated 1 s timeouts): run in parts, so ctest -j helps.
+foreach(i RANGE 5)
+    add_test(NAME ppa_${i} COMMAND test_ppa ${i} 6)
 endforeach()

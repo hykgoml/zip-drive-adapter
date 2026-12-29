@@ -165,6 +165,33 @@ scan: 4 links, 0 possible shorts, 5 stuck
 
 Each scan output starts with the jumper rules. The **unwired data lines** (the `floating?` lines) may instead show `stuck low` or `stuck high`, which raises the "stuck" count in the summary. Everything else should match exactly.
 
+## Zip drive check (`zip`)
+
+`zip` finds the drive and reads its ID. It never touches a disk, and no disk is needed.
+
+**With the drive attached, use only `zip`, `info`, `status` and `leds`.** `walk`, `pattern`, `scan`, `dir out` and `ctrl` toggle the lines without following the drive's protocol.
+
+1. Remove all jumpers and unplug the breakout. With nothing attached, `zip` says `error: no drive answered; ... (status 0x78)`.
+2. Unplug USB and the drive's power. Plug J1 into the drive's port marked "zip" (the one with pins) and support the board. If the hex posts stop it seating, remove J1's.
+3. Power the drive, then plug in USB. Run `status`, then `zip`. Expect:
+
+```
+PPA interface: found
+Drive: SCSI ID 6
+Vendor: IOMEGA   Product: ZIP 100   Version: D.09
+ok
+```
+
+(The version may differ.) Run it five times; every run must match.
+
+| Message | Look at |
+|---|---|
+| `no drive answered` | Drive power, the right port, J1 fully seated |
+| `newer IMM drive found` | The drive needs the IMM protocol, which this firmware doesn't have yet |
+| `PPA interface found, but no drive selected` | Power-cycle the drive and try again |
+| `stopped at <step>: ..., status 0x..` | Note the whole line. The breakout with all its caps on can go in between for a logic analyzer |
+| `control -> data link seen` | A jumper is still fitted. If none is, power-cycle the drive, or use `zip force` |
+
 ## Reading scan output
 
 | Line | Means |

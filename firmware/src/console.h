@@ -3,7 +3,7 @@
 
 #include <stdbool.h>
 
-#define FW_VERSION "0.1"
+#define FW_VERSION "0.2"
 
 void console_init(void);     /* also installs the bus fault handler */
 void console_banner(void);   /* on terminal connect: banner and prompt */

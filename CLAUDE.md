@@ -56,9 +56,9 @@ DB25 pins 18–25 are GND.
 - **Still open from bring-up:** `pattern` with a logic analyzer (step 8), and confirming by eye that the READ and WRITE LEDs light.
 - **For v0.7 (silkscreen only):** resistor labels sit to the right of their part, inside the next one's outline; R16–R19 have no visible labels.
 - **Bring-up firmware: done.** It is in `firmware/` (PR #1).
-  - It is a USB serial console for testing the board. It does not talk to the Zip yet.
-  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `help [scan]`.
-  - Source is portable C behind `gpio_hal.h` and `io.h`. The host tests (`firmware/test/`, 6 ctest suites with ASan/UBSan) run it against a fake board and a fake serial port. The RP2350 build uses Pico SDK 2.3.1 with CMake and Ninja.
+  - It is a USB serial console for testing the board.
+  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `zip [force]` (find the Zip and read its ID), `help [scan]`.
+  - Source is portable C behind `gpio_hal.h` and `io.h`. The host tests (`firmware/test/`, ctest with ASan/UBSan; use `ctest -j8`) run it against a fake board, a fake serial port and a simulated Zip (`fake_zip`). The RP2350 build uses Pico SDK 2.3.1 with CMake and Ninja.
   - Bus safety:
     - Buffers stay off at power-up.
     - The data direction changes only while the data buffer is off (OE# high).
@@ -69,7 +69,11 @@ DB25 pins 18–25 are GND.
   - Design docs:
     - `docs/superpowers/specs/2026-11-25-bringup-firmware-design.md`
     - `docs/superpowers/plans/2026-11-26-bringup-firmware.md`
-- **Next:** the real bridge firmware, below. Start with detecting the Zip and reading its ID over PPA, before any USB MSC work. Don't connect the Zip while the bring-up firmware is loaded.
+- **`zip` command (firmware 0.2, branch `zip-inquiry`):** written and passing against the simulated Zip; **not yet tried on a real drive**. The user's drive is a Z100P2 (probably PPA; later Zip 100s use IMM, which `zip` can identify but not talk to).
+  - Layers: `ppa_port` (PC register values to pins, the only place that translates), `ppa` (driver, reusable in the bridge), `imm_probe`, `zip` (command).
+  - Spec: `docs/superpowers/specs/2026-12-28-zip-inquiry-design.md`. Hardware steps: `firmware/BRINGUP.md`, "Zip drive check".
+  - With a drive attached, don't use `walk`, `pattern`, `scan`, `dir out` or `ctrl`.
+- **Next:** after `zip` works on the real drive, reading disk blocks, then USB MSC.
 
 ## Firmware plan (bridge, not started)
 - PIO handles the parallel timing (nibble mode first, EPP later).

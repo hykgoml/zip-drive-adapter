@@ -1,0 +1,262 @@
+#include "bus.h"
+#include "board.h"
+#include "console.h"
+#include "fake_board.h"
+#include "fake_io.h"
+#include "fake_zip.h"
+#include "leds.h"
+#include "test.h"
+
+int test_failures;
+
+static void bare_board(void) {
+    fake_reset(1);
+    fake_io_reset();
+    fake_io_set_idle_limit(1000000); /* no automatic ESC during long waits */
+    leds_init();
+    bus_init();
+    console_init();
+}
+
+static void setup(void) {
+    bare_board();
+    fake_zip_attach(ZIP_PPA);
+}
+
+static const char *run(const char *cmd) {
+    char line[64];
+    snprintf(line, sizeof line, "%s", cmd);
+    fake_io_clear_output();
+    console_exec(line);
+    return fake_io_output();
+}
+
+static void check_safe(void) {
+    CHECK(!fake_u1_enabled() && fake_u23_enabled());
+    CHECK(!bus_data_is_out() && bus_ctrl_get() == 0x0F);
+    CHECK(!bus_faulted() && fake_fights == 0);
+}
+
+static void check_released(void) {
+    check_safe();
+    if (fake_zip_errors()) fprintf(stderr, "    fake_zip: %s\n", fake_zip_last_error());
+    CHECK(fake_zip_errors() == 0 && !fake_zip_connected() && !fake_zip_selected());
+}
+
+#define GOOD "PPA interface: found\n" \
+             "Drive: SCSI ID 6\n" \
+             "Vendor: IOMEGA   Product: ZIP 100   Version: D.09\n" \
+             "ok\n"
+
+static bool read_led_seen;
+static void watch_read_led(const fake_call_t *c) {
+    if (c->op == FAKE_PUT && (c->mask & c->value & (1u << PIN_LED_READ))) read_led_seen = true;
+    fake_zip_on_op(c);
+}
+
+static void test_success_output(void) {
+    setup();
+    read_led_seen = false;
+    fake_on_op = watch_read_led;
+    CHECK(strcmp(run("zip"), GOOD) == 0);
+    CHECK(read_led_seen);
+    check_released();
+    CHECK(strcmp(run("zip"), GOOD) == 0); /* repeatable */
+    check_released();
+}
+
+static void test_other_scsi_id(void) {
+    setup();
+    fake_zip.id = 2;
+    CHECK_CONTAINS(run("zip"), "Drive: SCSI ID 2\n");
+    check_released();
+}
+
+static void test_found_on_second_round(void) {
+    setup();
+    fake_zip.deaf_selects = 1;
+    CHECK(strcmp(run("zip"), GOOD) == 0);
+    CHECK(fake_zip_selects() == 8); /* 7 IDs, then ID 6 again */
+    check_released();
+}
+
+static void test_no_drive_selected(void) {
+    setup();
+    fake_zip.deaf_selects = 1000;
+    CHECK_CONTAINS(run("zip"), "error: PPA interface found, but no drive selected (status 0x");
+    CHECK(fake_zip_selects() == 21); /* 3 rounds of 7 */
+    check_released();
+}
+
+static void test_nothing_attached(void) {
+    bare_board();
+    CHECK_CONTAINS(run("zip"), "error: no drive answered; check its power and that it is in the port marked "
+                               "\"zip\" (status 0x78)\n");
+    CHECK_LACKS(fake_io_output(), "found");
+    check_safe();
+}
+
+static void test_imm_drive(void) {
+    bare_board();
+    fake_zip_attach(ZIP_IMM);
+    CHECK_CONTAINS(run("zip"), "error: newer IMM drive found; this firmware can't talk to it yet\n");
+    CHECK(fake_zip_errors() == 0 && !fake_zip_connected());
+    check_safe();
+}
+
+static void stop_at(fake_zip_phase_t phase, int after, bool wrong) {
+    setup();
+    fake_zip.stop = true;
+    fake_zip.stop_phase = phase;
+    fake_zip.stop_after = after;
+    fake_zip.wrong_phase = wrong;
+}
+
+static void test_timeout_message(void) {
+    stop_at(ZIP_COMMAND, 2, false);
+    CHECK_CONTAINS(run("zip"), "error: stopped at command: timeout, status 0x40\n");
+    CHECK(fake_zip_selects() == 1); /* no search past the ID that answered */
+    check_released();
+}
+
+static void test_wrong_phase_message(void) {
+    stop_at(ZIP_DATA, 5, true);
+    CHECK_CONTAINS(run("zip"), "error: stopped at data: unexpected phase, status 0xC0\n");
+    check_released();
+}
+
+static void test_too_much_data_message(void) {
+    setup();
+    fake_zip.reply_len = 40;
+    CHECK_CONTAINS(run("zip"), "error: stopped at data: too much data, status 0xD0\n");
+    check_released();
+}
+
+static void test_scsi_status_message(void) {
+    setup();
+    fake_zip.scsi_status = 0x02;
+    fake_zip.reply_len = 0;
+    CHECK_CONTAINS(run("zip"), "error: drive refused INQUIRY (SCSI status 0x02)\n");
+    check_released();
+}
+
+static void test_reserved_scsi_status_bits_ignored(void) {
+    setup();
+    fake_zip.scsi_status = 0xC1;
+    CHECK(strcmp(run("zip"), GOOD) == 0);
+    check_released();
+}
+
+static void test_short_reply_message(void) {
+    setup();
+    fake_zip.reply_len = 20;
+    CHECK_CONTAINS(run("zip"), "error: short reply: 20 of 36 bytes\n");
+    check_released();
+}
+
+static void test_unprintable_bytes_shown_as_dots(void) {
+    setup();
+    fake_zip.reply[9] = 0x1B;
+    fake_zip.reply[34] = 0xFF;
+    CHECK_CONTAINS(run("zip"), "Vendor: I.MEGA   Product: ZIP 100   Version: D..9\n");
+    CHECK_LACKS(fake_io_output(), "\x1B");
+    check_released();
+}
+
+static void test_key_cancels_and_next_run_works(void) {
+    stop_at(ZIP_DATA, 3, false);
+    fake_io_push("x");
+    CHECK_CONTAINS(run("zip"), "error: cancelled\n");
+    check_released();
+    fake_zip.stop = false;
+    CHECK(strcmp(run("zip"), GOOD) == 0);
+    check_released();
+}
+
+static void test_key_cancels_the_pause_between_rounds(void) {
+    setup();
+    fake_zip.deaf_selects = 1000;
+    fake_io_set_idle_limit(20); /* ESC after 20 empty polls: during the first pause */
+    CHECK_CONTAINS(run("zip"), "error: cancelled\n");
+    CHECK(fake_zip_selects() == 7);
+    check_released();
+}
+
+static uint64_t unplug_at;
+static void unplug_later(const fake_call_t *c) {
+    if (fake_now() >= unplug_at) fake_io_set_connected(false);
+    fake_zip_on_op(c);
+}
+
+static void test_usb_disconnect_cancels(void) {
+    stop_at(ZIP_DATA, 3, false);
+    unplug_at = fake_now() + 100000;
+    fake_on_op = unplug_later;
+    uint64_t t0 = fake_now();
+    run("zip");
+    CHECK(fake_now() - t0 < 200000);
+    check_released();
+}
+
+static void test_refused_with_jumper(void) {
+    bare_board();
+    fake_jumper(1, 6);
+    const char *out = run("zip");
+    CHECK_CONTAINS(out, "error: control -> data link seen: /STROBE (pin 1) -> D4 (pin 6)");
+    CHECK_CONTAINS(out, "or add 'force' if none are fitted");
+    CHECK(!fake_data_driven);
+    check_safe();
+}
+
+static void test_force_skips_jumper_check(void) {
+    bare_board();
+    fake_jumper(1, 6);
+    CHECK_CONTAINS(run("zip force"), "force: jumper check skipped\n");
+    CHECK_CONTAINS(fake_io_output(), "error: no drive answered");
+    check_safe();
+}
+
+static void test_bad_arguments(void) {
+    setup();
+    CHECK_CONTAINS(run("zip 6"), "error: the only argument is 'force'\nusage: zip [force]");
+    CHECK_CONTAINS(run("zip force force"), "error: ");
+    CHECK(fake_zip_selects() == 0);
+}
+
+static void test_refused_after_fault(void) {
+    setup();
+    bus_fault("test");
+    CHECK_CONTAINS(run("zip"), "error: fault (test)");
+    CHECK(!fake_data_driven);
+}
+
+static void test_help_and_version(void) {
+    setup();
+    CHECK_CONTAINS(run("help"), "  zip [force]");
+    CHECK_CONTAINS(run("info"), "zipbridge bring-up 0.2,");
+}
+
+int main(void) {
+    RUN(test_success_output);
+    RUN(test_other_scsi_id);
+    RUN(test_found_on_second_round);
+    RUN(test_no_drive_selected);
+    RUN(test_nothing_attached);
+    RUN(test_imm_drive);
+    RUN(test_timeout_message);
+    RUN(test_wrong_phase_message);
+    RUN(test_too_much_data_message);
+    RUN(test_scsi_status_message);
+    RUN(test_reserved_scsi_status_bits_ignored);
+    RUN(test_short_reply_message);
+    RUN(test_unprintable_bytes_shown_as_dots);
+    RUN(test_key_cancels_and_next_run_works);
+    RUN(test_key_cancels_the_pause_between_rounds);
+    RUN(test_usb_disconnect_cancels);
+    RUN(test_refused_with_jumper);
+    RUN(test_force_skips_jumper_check);
+    RUN(test_bad_arguments);
+    RUN(test_refused_after_fault);
+    RUN(test_help_and_version);
+    return test_report();
+}

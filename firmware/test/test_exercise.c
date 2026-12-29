@@ -334,7 +334,7 @@ static void test_walk_refused_with_ctrl_data_jumper(void) {
     fake_contention_reset();
     const char *err = exercise_walk(100, false);
     CHECK(err != NULL && strstr(err, "control -> data link seen: /STROBE (pin 1) -> D4 (pin 6)") != NULL);
-    CHECK(strstr(err, "(+1 more") != NULL && strstr(err, "'walk force' / 'pattern force'") != NULL);
+    CHECK(strstr(err, "(+1 more") != NULL && strstr(err, "or add 'force' if none are fitted") != NULL);
     CHECK_CONTAINS(fake_io_output(), "control -> data link: /STROBE (pin 1) -> D4 (pin 6)\n");
     CHECK_CONTAINS(fake_io_output(), "control -> data link: /AUTOFD (pin 14) -> D5 (pin 7)\n");
     CHECK(!fake_data_driven);
