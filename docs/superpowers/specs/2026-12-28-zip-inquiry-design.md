@@ -56,7 +56,7 @@ The Linux code uses PC register values. A PC inverts some lines in hardware and 
 
 **probe** (is a PPA chip there?): disconnect; connect; c(E), then `r` bit 3 must be 1; c(C), then `r` bit 3 must be 0. If both hold: reset pulse, wait 1 ms, disconnect, wait 1 ms: found. Otherwise: wait 1 ms, disconnect, wait 1 ms: not found, no reset.
 
-**select(id)**: wait up to 5 ms for `r` bit 6 = 0; d(1 << id) c(E) c(C) d(80) c(8); wait up to 5 ms for `r` bit 6 = 1. Either timeout means the ID was not selected.
+**select(id)**: wait up to 5 ms for `r` bit 6 = 0; d(1 << id) c(E) c(C) d(80) c(8); wait up to 5 ms for `r` bit 6 = 1. Either timeout means the ID was not selected. Cancel is not polled inside select (it takes at most about 10 ms); it is checked before connect and right after select.
 
 **wait ready(limit)**: poll about every 1 µs until `r & 0xC0 == 0xC0`; return `r & 0xF0`:
 
@@ -172,7 +172,7 @@ The firmware version becomes 0.2. `help` lists the command.
 
 Mac tests, run with ctest under ASan/UBSan like the existing suites.
 
-**`fake_zip`**: a simulated drive on the fake board's cable. It watches pin levels, not register values, so an error in the translation functions shows up as a failed test. It has a PPA mode and an IMM mode (IMM answers only the check), and can be told to stop answering at a chosen point. It records an error if the forbidden control value is on the pins while U1 is enabled with its direction out, or if the board sends a data or command byte while the drive is not asking for one. Once selected it keeps `r` bit 6 = 1, even across a disconnect, until the command completes or a reset pulse arrives.
+**`fake_zip`**: a simulated drive on the fake board's cable. It watches pin levels, not register values, so an error in the translation functions shows up as a failed test. It has a PPA mode and an IMM mode (IMM answers only the check), and can be told to stop answering at a chosen point. It records an error if the forbidden control value is on the pins while U1 is enabled with its direction out, or if the board sends a data or command byte while the drive is not asking for one. Once selected it keeps `r` bit 6 = 1, even across a disconnect, until the command completes or a reset pulse arrives. Tests clear the "stop answering" setting themselves before running a second command.
 
 It runs from the single `fake_on_op` hook, which fires on writes and delays but not on reads, and sets status levels with `fake_stuck`. Tests that need the hook too must chain to it.
 
