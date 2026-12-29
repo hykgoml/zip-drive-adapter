@@ -48,7 +48,9 @@ Output:
 
 If the reset does not restore them, the last line is `After a reset:   rescue settings remained; original settings sent back`.
 
-After the settings were sent, every way out (error, key, USB disconnect) runs steps 5 and 6 first, not cancellable but limited to about 5 s of waiting for the drive. If that fails: `error: could not confirm the original settings; turn the drive's power off and on`.
+After the settings were sent, every way out (error, key, USB disconnect) runs steps 5 and 6 first, not cancellable but limited to about 10 s. (A USB disconnect here means that the terminal closed. Pulling the cable cuts the Pico's power, so nothing is restored then.) If that fails: `error: could not confirm the original settings; turn the drive's power off and on`.
+
+If swapping is already off at the start, the original settings are unknown and nothing is sent: `error: the rescue settings are already on; turn the drive's power off and on, then try again`. If the settings can't be read after the reset, the last line is `After a reset:   settings could not be read; original settings sent back`. After a bus fault, a line says that the drive may still have the rescue settings.
 
 Other errors: `the drive did not take the settings (asked for 88 03, got C8 16)`, plus those of `disk`.
 
@@ -58,7 +60,7 @@ CDB `15 10 00 00 14 00` (PF = 1, SP = 0, 20 bytes). Data: header `00 00 00 08`, 
 
 ### Code
 
-- **`ppa.c`**: `ppa_command_out` sends data in the phase `C0` (drive wants data), each byte with the same strobe as a command byte. If the drive wants more than there is, that is an unexpected phase; if it goes to status early, that status decides, but GOOD before all data was taken is an unexpected phase. New error `PPA_REFUSED`: `ppa_command` accepts only 00, 03, 06 (pages 1 and 2), 12, 1A, 1B (exactly the eject form), 25, 28, 37, 3C (descriptor only), 3E and 4D; `ppa_command_out` accepts only the CDB above. The CDB length must fit the opcode.
+- **`ppa.c`**: `ppa_command_out` sends data in the phase `C0` (drive wants data), each byte with the same strobe as a command byte. If the drive wants more than there is, that is an unexpected phase; if it goes to status early, that status decides, but GOOD before all data was taken is an unexpected phase. New error `PPA_REFUSED`: `ppa_command` accepts only 00, 03, 06 (pages 1 and 2), 12, 1A, 1B (exactly the eject form), 25, 28, 37, 3C (descriptor only), 3E and 4D; `ppa_command_out` accepts only the CDB above, with the header, block descriptor and page header above and error correction left on (DCR = 0). The CDB length must fit the opcode.
 - **`mode_page.c`**: the page search, moved from `features.c`.
 - **`disk.c`**: `disk_get_recovery`, `disk_set_recovery`.
 - **`rescue.c`**: the command.

@@ -77,6 +77,7 @@ static void show(uint8_t r) {
 }
 
 static bool stopped(void) {
+    if (selects < fake_zip.stop_from) return false;
     if (fake_zip.stop_op >= 0 && (st.phase == ZIP_COMMAND || done_cdb[0] != fake_zip.stop_op)) return false;
     return fake_zip.stop && st.phase == fake_zip.stop_phase && st.count >= fake_zip.stop_after;
 }
@@ -217,6 +218,10 @@ static void execute(void) {
             memcpy(reply + 12, st.mode, 8);
             reply[12] |= 0x80; /* PS: must not be sent back */
             reply_len = fake_zip.mode_short ? 15 : 20;
+            if (resets > 1 && fake_zip.garbled_modes > 0) {
+                fake_zip.garbled_modes--;
+                reply_len = 15;
+            }
             break;
         }
         if (!q) {

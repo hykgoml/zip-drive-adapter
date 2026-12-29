@@ -30,6 +30,9 @@ typedef struct {
     size_t got, want;
 } disk_result_t;
 
+/* How long the drive may take per step of a command; 0 = the default, 10 s. */
+void disk_set_patience(uint32_t ms);
+
 disk_result_t disk_test_ready(uint8_t id);
 disk_result_t disk_capacity(uint8_t id, uint32_t *blocks, uint32_t *block_size);
 disk_result_t disk_read_block(uint8_t id, uint32_t block, uint8_t buf[DISK_BLOCK]);

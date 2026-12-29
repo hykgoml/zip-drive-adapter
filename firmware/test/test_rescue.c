@@ -1,3 +1,5 @@
+#include <stdlib.h>
+
 #include "bus.h"
 #include "console.h"
 #include "fake_board.h"
@@ -148,17 +150,64 @@ static void test_cancel_still_restores(void) {
     }
 }
 
+#define UNCONFIRMED "error: could not confirm the original settings; turn the drive's power off and on\n"
+
 /* Nobody may be left thinking that all is well. */
 static void test_cannot_confirm(void) {
     setup();
     fake_zip.reset_keeps_mode = true;
-    stop(0x28, ZIP_DATA, 100);
-    fake_zip.deaf_after = 7; /* INQUIRY, TUR+sense, TUR, capacity, sense page, ... then silence */
-    uint64_t t0 = fake_now();
-    CHECK_CONTAINS(run("rescue check"),
-                   "error: could not confirm the original settings; turn the drive's power off and on\n");
-    CHECK(fake_now() - t0 < 25000000);
+    fake_zip.deaf_after = 7; /* silent right after MODE SELECT */
+    CHECK_CONTAINS(run("rescue check"), UNCONFIRMED);
+    CHECK(memcmp(fake_zip_mode(), GENTLE, 8) == 0);
     check_released();
+}
+
+/* The next run must not take the leftover settings for the original ones. */
+static void test_leftover_settings_are_noticed(void) {
+    test_cannot_confirm();
+    fake_zip.deaf_after = 0;
+    CHECK_CONTAINS(run("rescue check"),
+                   "error: the rescue settings are already on; turn the drive's power off and on, then try again\n");
+    CHECK_LACKS(fake_io_output(), "original settings are back");
+    CHECK(fake_zip_mode_selects() == 1);
+    check_released();
+}
+
+/* The drive takes every command but never finishes one. */
+static void test_restore_is_limited(void) {
+    setup();
+    fake_zip.reset_keeps_mode = true;
+    stop(-1, ZIP_STATUS, 0);
+    fake_zip.stop_from = 8;
+    uint64_t t0 = fake_now();
+    CHECK_CONTAINS(run("rescue check"), UNCONFIRMED);
+    CHECK(fake_now() - t0 < 22000000); /* 10 s of it before the restore */
+    check_released();
+}
+
+/* Unreadable is not the same as "still changed". */
+static void test_unreadable_after_reset(void) {
+    setup();
+    fake_zip.garbled_modes = 1;
+    CHECK_CONTAINS(run("rescue check"), "After a reset:   original settings are back\nok\n");
+    check_original();
+    setup();
+    fake_zip.garbled_modes = 2;
+    CHECK_CONTAINS(run("rescue check"), "After a reset:   settings could not be read; original settings sent back\nok\n");
+    check_original();
+}
+
+static void fault_at_read(const fake_call_t *c) {
+    if (fake_zip_reads() == 1 && !bus_faulted()) bus_fault("test");
+    fake_zip_on_op(c);
+}
+
+static void test_bus_fault_tells_about_the_settings(void) {
+    setup();
+    fake_on_op = fault_at_read;
+    CHECK_CONTAINS(run("rescue check"),
+                   "The drive may still have the rescue settings: turn its power off and on.\n");
+    CHECK_CONTAINS(fake_io_output(), "FAULT: test");
 }
 
 static void test_no_disk(void) {
@@ -178,17 +227,24 @@ static void test_arguments(void) {
     CHECK_CONTAINS(run("help"), "  rescue check [force]");
 }
 
-int main(void) {
-    RUN(test_reset_restores);
-    RUN(test_reset_does_not_restore);
-    RUN(test_change_refused);
-    RUN(test_change_ignored);
-    RUN(test_unusable_settings_reply);
-    RUN(test_read_error_still_restores);
-    RUN(test_link_error_while_sending);
-    RUN(test_cancel_still_restores);
-    RUN(test_cannot_confirm);
-    RUN(test_no_disk);
-    RUN(test_arguments);
+/* Long simulated waits: ctest runs this in parts, as "test_rescue <part> <parts>". */
+int main(int argc, char **argv) {
+    int part = argc == 3 ? atoi(argv[1]) : 0, parts = argc == 3 ? atoi(argv[2]) : 1, n = 0;
+#define PART(t) do { if (n++ % parts == part) RUN(t); } while (0)
+    PART(test_reset_restores);
+    PART(test_reset_does_not_restore);
+    PART(test_change_refused);
+    PART(test_change_ignored);
+    PART(test_unusable_settings_reply);
+    PART(test_read_error_still_restores);
+    PART(test_link_error_while_sending);
+    PART(test_cancel_still_restores);
+    PART(test_cannot_confirm);
+    PART(test_leftover_settings_are_noticed);
+    PART(test_restore_is_limited);
+    PART(test_unreadable_after_reset);
+    PART(test_bus_fault_tells_about_the_settings);
+    PART(test_no_disk);
+    PART(test_arguments);
     return test_report();
 }

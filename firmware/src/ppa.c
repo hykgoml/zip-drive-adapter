@@ -215,9 +215,12 @@ static bool allowed(const uint8_t *c, size_t len) {
     }
 }
 
-static bool allowed_out(const uint8_t *c, size_t len, size_t out_len) {
+/* Only mode page 01, for 512-byte blocks, with error correction left on. */
+static bool allowed_out(const uint8_t *c, size_t len, const uint8_t *out, size_t out_len) {
     static const uint8_t SELECT[6] = {0x15, 0x10, 0, 0, 20, 0}; /* MODE SELECT(6), not saved */
-    return len == sizeof SELECT && out_len == 20 && memcmp(c, SELECT, sizeof SELECT) == 0;
+    static const uint8_t HEAD[14] = {0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 2, 0, 0x01, 0x06};
+    return len == sizeof SELECT && out_len == 20 && memcmp(c, SELECT, sizeof SELECT) == 0 &&
+           memcmp(out, HEAD, sizeof HEAD) == 0 && (out[14] & 0x01u) == 0;
 }
 
 static ppa_err_t run(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint32_t timeout_ms, const uint8_t *out,
@@ -248,6 +251,6 @@ ppa_err_t ppa_command(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint32_t t
 ppa_err_t ppa_command_out(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint32_t timeout_ms,
                           const uint8_t *out, size_t out_len, uint8_t *scsi_status) {
     size_t got = 0;
-    if (!allowed_out(cdb, cdb_len, out_len)) return PPA_REFUSED;
+    if (!allowed_out(cdb, cdb_len, out, out_len)) return PPA_REFUSED;
     return run(id, cdb, cdb_len, timeout_ms, out, out_len, NULL, 0, &got, scsi_status);
 }

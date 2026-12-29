@@ -12,6 +12,9 @@
 
 #define SENSE_LEN 18u
 
+static uint32_t patience_ms = DISK_MS;
+void disk_set_patience(uint32_t ms) { patience_ms = ms ? ms : DISK_MS; }
+
 static uint32_t get32(const uint8_t *p) {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
@@ -46,7 +49,7 @@ static void judge(uint8_t id, disk_result_t *r) {
 
 static disk_result_t command(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint8_t *in, size_t want) {
     disk_result_t r = {.err = DISK_OK, .want = want};
-    r.link = ppa_command(id, cdb, cdb_len, DISK_MS, in, want, &r.got, &r.scsi_status);
+    r.link = ppa_command(id, cdb, cdb_len, patience_ms, in, want, &r.got, &r.scsi_status);
     judge(id, &r);
     return r;
 }
@@ -105,7 +108,7 @@ disk_result_t disk_set_recovery(uint8_t id, const uint8_t settings[DISK_RECOVERY
     uint8_t d[MODE_LEN] = {0, 0, 0, 8, 0, 0, 0, 0, 0, 0, DISK_BLOCK >> 8, 0, 0x01, DISK_RECOVERY_LEN};
     memcpy(d + 14, settings, DISK_RECOVERY_LEN);
     disk_result_t r = {.err = DISK_OK};
-    r.link = ppa_command_out(id, CDB, sizeof CDB, DISK_MS, d, sizeof d, &r.scsi_status);
+    r.link = ppa_command_out(id, CDB, sizeof CDB, patience_ms, d, sizeof d, &r.scsi_status);
     judge(id, &r);
     return r;
 }

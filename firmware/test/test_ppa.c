@@ -297,6 +297,16 @@ static void test_other_data_commands_are_refused(void) {
     }
     CHECK(ppa_command_out(6, SELECT, 5, 1000, SETTINGS, 20, &scsi) == PPA_REFUSED);
     CHECK(ppa_command_out(6, SELECT, 6, 1000, SETTINGS, 19, &scsi) == PPA_REFUSED);
+    for (int i = 0; i < 14; i++) { /* other pages, block sizes, layouts */
+        uint8_t d[20];
+        memcpy(d, SETTINGS, 20);
+        d[i] ^= 2;
+        CHECK(ppa_command_out(6, SELECT, 6, 1000, d, 20, &scsi) == PPA_REFUSED);
+    }
+    uint8_t dcr[20];
+    memcpy(dcr, SETTINGS, 20);
+    dcr[14] |= 1; /* turns error correction off */
+    CHECK(ppa_command_out(6, SELECT, 6, 1000, dcr, 20, &scsi) == PPA_REFUSED);
     CHECK(fake_log_len == 0);
 }
 

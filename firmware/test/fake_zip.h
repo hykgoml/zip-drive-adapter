@@ -39,6 +39,8 @@ typedef struct {
     uint8_t wrong_bits;        /* the wrong phase to show (default: one that fits nothing) */
     fake_zip_phase_t stop_phase;
     int stop_after;
+    int stop_from;             /* stop only from this selection on (0 = always) */
+    int garbled_modes;         /* this many MODE SENSEs after the second reset come back cut short */
     uint8_t reply[64];         /* INQUIRY data */
     size_t reply_len;
     uint8_t scsi_status;

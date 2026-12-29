@@ -231,7 +231,7 @@ Result, 2026-12-28, firmware 0.5, Z100P2 J.03: pass, 12 runs. Answers are in the
 2. Run `rescue check` three times. Expect `original settings are back` (or `original settings sent back`) each time.
 3. Run `features` again: the error recovery settings must be `C8 16` again and the spare counts unchanged. Then `read 0`.
 
-If it says `could not confirm the original settings`, turn the drive's power off and on.
+If it says `could not confirm the original settings` or `already on`, or if USB was unplugged while it ran, turn the drive's power off and on.
 
 ## Reading scan output
 
