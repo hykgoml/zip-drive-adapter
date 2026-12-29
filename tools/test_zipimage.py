@@ -103,24 +103,103 @@ class ZipImageTest(unittest.TestCase):
         self.assertEqual(self.image.read_bytes(), disk(640))
         self.assertEqual(self.reads(), 10)  # the board sends it again without reading the disk
 
-    def test_bad_blocks_are_marked_and_skipped(self):
-        self.assertEqual(self.run_tool(blocks=640, bad=200, bad_count=3), 1, self.out)
-        want = disk(640)
-        got = self.image.read_bytes()
-        self.assertEqual(len(got), len(want))
-        self.assertEqual(got[:192 * 512], want[:192 * 512])
-        self.assertEqual(got[256 * 512:], want[256 * 512:])
-        self.assertEqual(self.areas(), [(0, 192 * 512, "+"), (192 * 512, 64 * 512, "*"), (256 * 512, 384 * 512, "+")])
-        self.assertIn("could not be read", self.out)
+    def failures(self):
+        return self.out.count("could not be read")
 
-    def test_stops_after_ten_bad_chunks(self):
-        self.assertEqual(self.run_tool(bad=0, bad_count=2048), 1, self.out)
-        self.assertEqual(self.reads(), 10)
+    def test_bad_blocks_are_narrowed_down(self):
+        for key in 3, 4:
+            self.assertEqual(self.run_tool(blocks=640, bad=200, bad_count=3, bad_key=key), 1, self.out)
+            want = bytearray(disk(640))
+            want[200 * 512:203 * 512] = bytes(3 * 512)
+            self.assertEqual(self.image.read_bytes(), want)
+            self.assertEqual(self.areas(), [(0, 200 * 512, "+"), (200 * 512, 3 * 512, "-"), (203 * 512, 437 * 512, "+")])
+            self.assertEqual(self.failures(), 4)  # the chunk, both ends, the middle
+            self.assertIn("bad blocks: 200-202", self.out)
+            self.assertEqual(self.run_tool(blocks=640, bad=200, bad_count=3), 1, self.out)
+            self.assertEqual(self.reads(), 0)  # nothing is tried twice
+            self.image.unlink()
+            self.map.unlink()
 
-    def test_stops_at_once_on_a_hardware_error(self):
-        self.assertEqual(self.run_tool(sense=4), 1, self.out)
-        self.assertEqual(self.reads(), 1)
-        self.assertIn("hardware error", self.out)
+    def test_one_bad_block_costs_two_failures(self):
+        for block in 192, 220, 255, 0, 639:
+            self.assertEqual(self.run_tool(blocks=640, bad=block, bad_count=1), 1, self.out)
+            self.assertEqual(self.failures(), 2)
+            self.assertEqual(self.image.stat().st_size, 640 * 512)
+            self.assertEqual([(p, n) for p, n, s in self.areas() if s != "+"], [(block * 512, 512)])
+            self.image.unlink()
+            self.map.unlink()
+
+    def test_stops_after_max_errors_and_goes_on(self):
+        faults = dict(blocks=1280, bad=300, bad_count=20)
+        failures = 0
+        for run in range(12):
+            self.assertEqual(self.run_tool("--max-errors", "4", **faults), 1, self.out)
+            failures += self.failures()
+            if "to go easy on the drive" not in self.out:
+                break
+            self.assertEqual(self.failures(), 4)
+        self.assertEqual(failures, 1 + 20)
+        self.assertEqual([a for a in self.areas() if a[2] != "+"], [(300 * 512, 20 * 512, "-")])
+
+    def test_jumps_ahead_after_a_failure(self):
+        # 256-319 fails. The next run leaves 320-383 for last, although it is next.
+        self.assertEqual(self.run_tool("--max-errors", "1", blocks=1280, bad=300, bad_count=70), 1, self.out)
+        self.assertEqual(self.areas(), [(0, 256 * 512, "+"), (256 * 512, 64 * 512, "*"), (320 * 512, 960 * 512, "?")])
+        self.assertEqual(self.run_tool("--max-errors", "1", blocks=1280, bad=300, bad_count=70), 1, self.out)
+        self.assertEqual(self.failures(), 1)
+        self.assertEqual(self.areas(), [(0, 256 * 512, "+"), (256 * 512, 128 * 512, "*"), (384 * 512, 896 * 512, "+")])
+
+    def test_failing_drive_is_told_from_a_bad_spot(self):
+        self.assertEqual(self.run_tool(**{"break": 5}), 1, self.out)
+        self.assertIn("areas that were fine before", self.out)
+        self.assertEqual(self.reads(), 5 + 2)
+        self.assertEqual(self.areas(), [(0, 320 * 512, "+"), (320 * 512, 1728 * 512, "?")])
+
+    def test_drive_that_returns_other_data_is_stopped(self):
+        # Read 8 (blocks 448 to 511) fails; read 9 checks block 0 and gets a wrong bit.
+        self.assertEqual(self.run_tool(blocks=640, bad=500, bad_count=1, flip=9), 1, self.out)
+        self.assertEqual(self.reads(), 9)
+        self.assertIn("different data", self.out)
+        self.assertNotIn("*", [s for _, _, s in self.areas()])
+
+    def test_nothing_readable(self):
+        for key in 3, 4:
+            self.assertEqual(self.run_tool(sense=key), 1, self.out)
+            self.assertEqual(self.reads(), 2)
+            self.assertEqual(self.areas(), [(0, 2048 * 512, "?")])
+
+    def test_block_that_hangs_the_drive(self):
+        self.assertEqual(self.run_tool(blocks=640, hang=200), 1, self.out)
+        self.assertEqual([a for a in self.areas() if a[2] != "+"], [(200 * 512, 512, "-")])
+
+    def test_last_resort_on_a_block_that_hangs_the_drive(self):
+        self.assertEqual(self.run_tool("--last-resort", blocks=640, hang=200), 1, self.out)
+        self.assertEqual(zipimage.Map.load(self.map).tried, {200})
+        self.assertEqual(self.run_tool("--last-resort", blocks=640, hang=200), 1, self.out)
+        self.assertEqual(self.reads(), 0)
+
+    def test_last_resort_keeps_damaged_data_marked_bad(self):
+        self.assertEqual(self.run_tool("--last-resort", blocks=640, bad=200, bad_count=2), 1, self.out)
+        want = bytearray(disk(640))
+        for b in 200, 201:
+            want[b * 512 + 100:b * 512 + 108] = b"\xee" * 8
+        self.assertEqual(self.image.read_bytes(), want)
+        self.assertEqual([a for a in self.areas() if a[2] != "+"], [(200 * 512, 1024, "-")])
+        self.assertIn("damaged data was saved for: 200-201", self.out)
+        self.assertEqual(self.run_tool("--last-resort", blocks=640, bad=200, bad_count=2), 1, self.out)
+        self.assertEqual(self.reads(), 0)
+
+    def test_last_resort_can_succeed(self):
+        self.assertEqual(self.run_tool(blocks=640, bad=200, bad_count=2, bad_retries=22), 1, self.out)
+        self.assertEqual(self.run_tool("--last-resort", blocks=640, bad=200, bad_count=2, bad_retries=22), 0, self.out)
+        self.assertEqual(self.reads(), 2)
+        self.assertEqual(self.image.read_bytes(), disk(640))
+
+    def test_last_resort_without_data(self):
+        self.assertEqual(self.run_tool("--last-resort", blocks=640, bad=200, bad_count=2, bad_key=4), 1, self.out)
+        self.assertNotIn("damaged data", self.out)
+        self.assertEqual(self.run_tool("--last-resort", blocks=640, bad=200, bad_count=2, bad_key=4), 1, self.out)
+        self.assertEqual(self.reads(), 0)
 
     def test_stops_when_spares_drop(self):
         self.assertEqual(self.run_tool("--check-every", "8", spare_drop=10), 1, self.out)
@@ -133,7 +212,8 @@ class ZipImageTest(unittest.TestCase):
 
     def test_gives_up_on_a_dead_drive(self):
         self.assertEqual(self.run_tool(die=5, dead=1, blocks=640), 1, self.out)
-        self.assertEqual(self.reads(), 5 + 1)
+        self.assertEqual(self.reads(), 5 + 2)  # twice in the same place, then the check
+        self.assertEqual(self.areas()[-1][2], "?")
 
     def test_interrupt_and_resume(self):
         board = Board(blocks=4096)
@@ -288,13 +368,13 @@ class ZipImageTest(unittest.TestCase):
             def read(self, block, count):
                 return bytes(count * 512)
 
-        copy = zipimage.Copy(FakeBoard(), self.image, self.map, 1000, False)
+        copy = zipimage.Copy(FakeBoard(), self.image, self.map, 1000, False, 10, False)
         with mock.patch.object(zipimage, "MAP_EVERY_S", -1), \
                 mock.patch.object(zipimage, "sync", lambda f: events.append("sync")), \
                 mock.patch.object(zipimage.Map, "save", lambda m, path: events.append(m.total("+"))), \
                 contextlib.redirect_stdout(io.StringIO()):
             copy.open()
-            copy.pass_one()
+            copy.copy_chunks(jump=True)
         copy.file.close()
         self.assertEqual(events, ["sync", 0] + [e for n in range(1, 5) for e in ("sync", n * 64 * 512)])
 

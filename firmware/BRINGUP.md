@@ -270,3 +270,15 @@ Needs firmware 0.7 and a healthy, expendable disk. Close any serial terminal fir
 Also check that `# zip serial:` in `a.img.map` is not blank; otherwise the program can't recognize the disk.
 
 If the program says the drive may still have the rescue settings, turn the drive's power off and on.
+
+## Bad spot check (`tools/zipimage.py`, firmware 0.8)
+
+Needs an expendable disk with a bad spot, and someone who listens to the drive. One click per failed read is expected. **Repeated clicking without a failed read on screen: turn the drive off.**
+
+1. `features`. Keep the output.
+2. `python3 tools/zipimage.py bad.img --max-errors 3`, or the same with the image from an earlier, stopped copy. It should say `could not be read`, go on elsewhere, and stop after three failed reads.
+3. If the drive sounds normal, run it again (without `--max-errors` for up to 10 failed reads) until it no longer says `run the same command again`. It lists the bad blocks.
+4. `features` again: settings (`C8 16`) and spare counts unchanged.
+5. `python3 tools/zipimage.py bad.img --last-resort` tries each bad block once more. Note which sense codes come, and whether any damaged data is saved.
+
+If it says that the drive may be failing, stop and don't put in other disks.
