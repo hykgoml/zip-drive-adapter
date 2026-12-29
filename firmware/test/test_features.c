@@ -222,10 +222,22 @@ static void test_broken_replies(void) {
             for (int i = 0; i < N; i++)
                 reply(i, l >= 0 ? LIES[l] : (i == IOM_CUR || i == IOM_CHG) ? IOMEGA_PAGE : ERROR_PAGE,
                       i == DEFECTS || i == BUFFER ? (n < 4 ? n : 4) : (l < 0 && n > 18 ? 18 : n));
+            reply(READ_LONG, "", 0); /* asked for no data */
             CHECK_CONTAINS(run("features"), "\nok\n");
+            if (l < 0 && n < 20) CHECK_LACKS(fake_io_output(), "ARRE"); /* page not complete */
+            if (l < 0 && n < 18) CHECK_LACKS(fake_io_output(), "spin down");
+            if (l == 1) CHECK_LACKS(fake_io_output(), "ARRE"); /* page longer than the reply */
             check_released();
         }
     }
+}
+
+static void test_unrequested_data_ends_the_run(void) {
+    setup();
+    reply(READ_LONG, "x", 1);
+    CHECK_CONTAINS(run("features"), "error: stopped at data: too much data, status 0xD0\n");
+    CHECK(q[LOGS].hits == 0);
+    check_released();
 }
 
 static void test_link_error_ends_the_run(void) {
@@ -290,6 +302,7 @@ int main(void) {
     RUN(test_page_list);
     RUN(test_numbers);
     RUN(test_broken_replies);
+    RUN(test_unrequested_data_ends_the_run);
     RUN(test_link_error_ends_the_run);
     RUN(test_key_cancels);
     RUN(test_needs_a_working_disk);
