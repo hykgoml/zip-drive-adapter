@@ -180,6 +180,13 @@ static bool number(const char **p, uint32_t *v) {
 /* The blocks that buf holds; count 0 = none. When the Mac asks for them again,
  * the data was damaged on USB, and the disk need not be read again. */
 static uint32_t held_block, held_count;
+static uint8_t held_sense[3]; /* key 0 = good data; else it came damaged, with this error */
+
+static void send_damaged(void) {
+    out_printf("B %lu 1 %08lx %X %02X %02X\n", (unsigned long)held_block, (unsigned long)crc32(buf, DISK_BLOCK),
+               held_sense[0], held_sense[1], held_sense[2]);
+    io_write_raw(buf, DISK_BLOCK);
+}
 
 /* "r <block> <count>". False = the session must end, *err says why. */
 static bool answer_read(uint8_t id, uint32_t blocks, const char *p, const char **err) {
@@ -190,13 +197,18 @@ static bool answer_read(uint8_t id, uint32_t blocks, const char *p, const char *
     disk_result_t r = {.err = DISK_OK};
     if (block != held_block || count != held_count) {
         held_count = 0;
+        memset(held_sense, 0, sizeof held_sense);
         r = disk_read_blocks(id, block, count, buf);
+    } else if (held_sense[0]) {
+        send_damaged();
+        return true;
     }
     if (r.err == DISK_SENSE && r.key != 6) {
-        if (last_resort && r.key == 3 && count == 1 && r.got == DISK_BLOCK) { /* damaged, but better than nothing */
-            out_printf("B %lu 1 %08lx %X %02X %02X\n", (unsigned long)block, (unsigned long)crc32(buf, DISK_BLOCK),
-                       r.key, r.asc, r.ascq);
-            io_write_raw(buf, DISK_BLOCK);
+        if (last_resort && (r.key == 3 || r.key == 4) && count == 1 && r.got == DISK_BLOCK) {
+            held_block = block; /* damaged, but better than nothing */
+            held_count = 1;
+            memcpy(held_sense, (uint8_t[]){r.key, r.asc, r.ascq}, 3);
+            send_damaged();
             return true;
         }
         out_printf("E %X %02X %02X\n", r.key, r.asc, r.ascq);

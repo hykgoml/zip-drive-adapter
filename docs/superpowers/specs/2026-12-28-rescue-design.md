@@ -31,7 +31,9 @@ Steps, each with its own tests, code review and hardware check:
 
 Every failed read can make the drive click and may wear the heads, so the aim is few failed reads, and the most data before the first ones that matter. This replaces step 2's rules for unreadable chunks.
 
-**After every failed read** (key 3 or 4) the program reads one block that was copied before, far from the failure, and compares it with the image. The same data means a bad spot: it is marked, and the copy goes on. An error or different data means a failing drive: the program stops and marks nothing. If nothing far enough away has been copied, it reads an untried block half a disk away, without comparing.
+**After every failed read** (key 3 or 4) the program reads one block that was copied before and compares it with the image. The block is a different one each time, far from the failure and from the last check, because the drive may still have that in memory. The same data means a bad spot: it is marked, and the copy goes on. An error or different data means a failing drive: the program stops and marks nothing. If nothing far enough away has been copied, it reads up to two untried blocks, chosen at random, without comparing; one that works is enough.
+
+The failed read is saved in the map before the check. If the program is stopped during the check, the next run does the check first and doesn't read the bad piece again.
 
 **At most 10 failed reads per run** (`--max-errors N`). Then it stops; the same command goes on without repeating the failed reads. The user can listen to the drive and decide.
 
@@ -43,7 +45,7 @@ Every failed read can make the drive click and may wear the heads, so the aim is
 4. Scraping: the `/` areas block by block. Bad blocks are marked `-`.
 5. Only with `--last-resort`: each `-` block once more, with the drive's own number of retries (22) and "return bad data" (TB) on. If it reads without an error, it is good. If it comes with an error, the data goes into the image, but the block stays `-` and is listed in the map as damaged. Each block is tried once, over all runs.
 
-**A read that ends the session twice** in the same place (the drive stops answering) counts as a failed read, if the drive works after the new start.
+**A read that ends the session twice** in the same place (the drive stops answering) counts as a failed read, if the drive works after the new start. The program waits 1, 2, then 4 s before a new start, and stops after 4 lost sessions in a row without progress.
 
 At the end the image is extended to the disk's full size, and the bad blocks are listed. Exit status 1 as long as any block is bad.
 
@@ -52,7 +54,7 @@ Protocol version 2 (firmware 0.8) adds:
 | Request | Answer |
 |---|---|
 | `h` | `H`; until the session ends the drive uses its own retry count and TB. ARRE stays off, error correction stays on |
-| `r <block> 1` after `h` | also `B <block> 1 <crc32> <key> <asc> <ascq>` and 512 raw bytes: damaged data |
+| `r <block> 1` after `h` | also `B <block> 1 <crc32> <key> <asc> <ascq>` and 512 raw bytes: damaged data, for sense keys 3 and 4. Asked again, the board sends the same data without reading the disk |
 
 Hardware check, with the expendable disk that has a bad spot at 69504 to 69567: resume its image and listen. Then `features`: spares and settings unchanged. READ LONG and TB are untested on this drive; TB may return nothing for key 4, because the drive never found the block.
 

@@ -13,6 +13,7 @@ import glob
 import hashlib
 import os
 import pathlib
+import random
 import re
 import select
 import subprocess
@@ -32,7 +33,7 @@ MAX_ERRORS = 10           # failed reads per run
 MAX_JUMP = 64             # chunks
 FAR = 256                 # blocks; more than the drive's memory holds
 MAX_TRIES = 3             # for a damaged transfer
-MAX_FAILURES = 2          # sessions in a row that end without progress
+MAX_LOST = 4              # sessions lost in a row without progress
 POWER_ADVICE = "the drive may still have the rescue settings; turn its power off and on"
 
 
@@ -49,6 +50,10 @@ class ReadError(Exception):
         super().__init__(f"sense {key:X}/{asc:02X}/{ascq:02X}")
         self.key = key
         self.data = data  # damaged data, if the drive sent any
+
+
+class DriveFailing(Problem):
+    """The drive can't read what it could read before."""
 
 
 class Quiet(Exception):
@@ -75,7 +80,8 @@ class Map:
         self.image = image      # file name of the image it belongs to
         self.spares = None      # spare sectors left on each side
         self.tried = set()      # blocks that had their last resort
-        self.damaged = set()    # the ones among them with damaged data in the image
+        self.damaged = set()    # bad blocks with damaged data in the image
+        self.unconfirmed = None # failed read whose check isn't done: position, size, status if bad
 
     @property
     def size(self):
@@ -109,6 +115,7 @@ class Map:
                  "# zip spares: " + " ".join(map(str, self.spares or ())),
                  "# zip tried: " + " ".join(map(str, sorted(self.tried))),
                  "# zip damaged: " + " ".join(map(str, sorted(self.damaged))),
+                 "# zip unconfirmed: " + " ".join(map(str, self.unconfirmed or ())),
                  "# current_pos  current_status  current_pass",
                  f"0x{todo[0] if todo else 0:08X}     {'?' if todo else '+'}               1",
                  "#      pos        size  status"]
@@ -132,6 +139,10 @@ class Map:
             areas = [(int(p, 0), int(n, 0), s) for p, n, s in rows[1:]]
             spares = tuple(int(n) for n in notes.get("spares", "").split())
             tried, damaged = ({int(n) for n in notes.get(k, "").split()} for k in ("tried", "damaged"))
+            open_question = notes.get("unconfirmed", "").split()
+            if open_question:
+                pos, size, status = open_question
+                open_question = int(pos), int(size), status
         except (ValueError, UnicodeDecodeError) as e:
             raise Problem(f"{path} is not a usable map file ({e})") from None
         end = 0
@@ -143,7 +154,7 @@ class Map:
             raise Problem(f"{path} is not a usable map file (no areas)")
         m = cls(end, notes.get("serial", ""), notes.get("image", ""))
         m.areas = areas
-        m.tried, m.damaged = tried, damaged
+        m.tried, m.damaged, m.unconfirmed = tried, damaged, open_question or None
         m.spares = spares if len(spares) == 2 else None
         return m
 
@@ -226,17 +237,18 @@ class Board:
             self._fill(time.monotonic() + 1)
             text += self.buf
         self.buf = b""
-        self.serving = False
+        started, self.serving = self.serving, False
         words = text.decode("latin-1").replace("\r", "")
-        self._judge(words)
+        self._judge(words, started)
         lines = [w for w in words.split("\n") if w.strip(" >") and w != "ok" and not w.startswith("usage:")]
         raise SessionLost("; ".join(w.removeprefix("error: ") for w in lines) or "no reason given")
 
-    def _judge(self, words):
-        """Decides from the console's last words whether the settings are back."""
+    def _judge(self, words, started=True):
+        """Decides from the console's last words whether the settings are back. A
+        session that never started says nothing about the one before it."""
         if "could not confirm" in words or "may still have" in words or "FAULT" in words:
             self.unsure = True
-        elif re.search(r"(ok|error: [^\n]*)\n", words) and "zipbridge" not in words:
+        elif started and re.search(r"(ok|error: [^\n]*)\n", words) and "zipbridge" not in words:
             self.unsure = False
 
     def _answer(self, deadline):
@@ -350,6 +362,7 @@ class Copy:
         self.warned = False
         self.current = None  # the read in progress: position, size, status if it fails
         self.errors = self.since_check = self.new_bytes = 0
+        self.last_check = None  # block
         self.saved_at = self.started = time.monotonic()
 
     def health(self):
@@ -419,32 +432,73 @@ class Copy:
         print(f"\r{done * 100 / size:5.1f}%  {done / 1e6:.1f} of {size / 1e6:.1f} MB  {rate / 1e3:.0f} KB/s  "
               f"{left / 60:.0f} min left  bad: {sum(map(self.map.total, '*/-')) / 1e3:.0f} KB   ", end=end, flush=True)
 
+    def pick(self, statuses, edge, *avoid):
+        """A random block in areas with these statuses: at least edge blocks inside, and FAR
+        from the blocks to avoid. None if there is none."""
+        spans = [(p // BLOCK + edge, (p + n) // BLOCK - edge) for p, n, s in self.map.areas if s in statuses]
+        for x in avoid:
+            if x is not None:
+                spans = [part for lo, hi in spans for part in ((lo, min(hi, x - FAR + 1)), (max(lo, x + FAR), hi))]
+        spans = [(lo, hi) for lo, hi in spans if lo < hi]
+        if not spans:
+            return None
+        return random.randrange(*random.choices(spans, [hi - lo for lo, hi in spans])[0])
+
+    def copied_block(self, block):
+        """One far from the given block and from the last check (the drive may still have that
+        in memory), and if possible not next to trouble."""
+        for edge, avoid in ((CHUNK, (block, self.last_check)), (0, (block, self.last_check)), (0, (block,))):
+            good = self.pick("+", edge, *avoid)
+            if good is not None:
+                return good
+        return None
+
     def check_drive(self, pos):
         """After a failed read at pos: can the drive still read elsewhere?"""
-        block, blocks = pos // BLOCK, self.board.blocks
-        ends = [b for p, n, s in self.map.areas if s == "+" for b in (p // BLOCK, (p + n) // BLOCK - 1)]
-        good = max(ends, key=lambda b: abs(b - block), default=block)
-        known = abs(good - block) >= FAR
-        if not known:
-            good = (block + blocks // 2) % blocks
-        try:
-            data = self.board.read(good, 1)
-        except ReadError as e:
-            where = "areas that were fine before" if known else "another part of the disk"
-            raise Problem(f"stopping: the drive can't read {where} either ({e}); the drive may be failing, "
-                          "so don't put in other disks") from None
-        if known:
+        block = pos // BLOCK
+        good = self.copied_block(block)
+        if good is not None:
+            self.last_check = good
+            try:
+                data = self.board.read(good, 1)
+            except ReadError as e:
+                raise DriveFailing(f"stopping: the drive can't read areas that were fine before either ({e}); it may "
+                                   "be failing, so don't put in other disks") from None
             self.file.seek(good * BLOCK)
             if self.file.read(BLOCK) != data:
-                raise Problem(f"stopping: the drive now returns different data for block {good}; it may be failing")
+                raise DriveFailing(f"stopping: the drive now returns different data for block {good}; it may be failing")
+            return
+        why = "nothing else to compare with"
+        for _ in range(2):  # at random: a fixed place could itself be bad, in every run
+            place = self.pick("?+", 0, block)
+            if place is None:
+                place = self.pick("?+", 0)
+            if place is None:
+                break
+            try:
+                self.board.read(place, 1)
+                return
+            except ReadError as e:
+                why = e
+        raise DriveFailing(f"stopping: the drive can't read other parts of the disk either ({why}); "
+                           "the disk or the drive may be failing")
 
-    def failed(self, pos, size, status, why):
-        """Marks a bad spot, once check_drive has shown that the drive works."""
+    def failed(self, why):
+        """Settles the unconfirmed failure: a bad spot if the drive still works."""
+        pos, size, status = self.map.unconfirmed
+        self.save()  # if the program ends during the check, the next run goes on with it
+        try:
+            self.check_drive(pos)
+        except DriveFailing:
+            self.map.unconfirmed = None  # says nothing about the disk
+            raise
         first, last = pos // BLOCK, (pos + size) // BLOCK - 1
         if status == "-" and first in self.bad_blocks():
             self.map.tried.add(first)  # it was known to be bad: this was its last resort
+        self.map.unconfirmed = None
         self.map.set(pos, size, status)
         self.errors += 1
+        self.save()
         print(f"\n{f'block {first}' if first == last else f'blocks {first} to {last}'} could not be read ({why})")
 
     def attempt(self, pos, size, status):
@@ -458,12 +512,13 @@ class Copy:
         except ReadError as e:
             if e.key not in (3, 4):  # not the disk's fault: not ready, aborted, ...
                 raise Problem(f"stopping: the drive reports a problem ({e})") from None
-            self.check_drive(pos)
+            self.current = None
             if e.data:
                 self.file.seek(pos)
                 self.file.write(e.data)
                 self.map.damaged.add(pos // BLOCK)
-            self.failed(pos, size, status, e)
+            self.map.unconfirmed = pos, size, status
+            self.failed(e)
             ok = False
         else:
             self.file.seek(pos)
@@ -539,6 +594,8 @@ class Copy:
             self.attempt(block * BLOCK, BLOCK, "-")
 
     def passes(self):
+        if self.map.unconfirmed:
+            self.failed("before the last interruption")
         self.copy_chunks(jump=True)
         self.copy_chunks(jump=False)
         self.trim()
@@ -551,7 +608,8 @@ class Copy:
 
     def run(self):
         """Copies until done, starting new sessions after link errors."""
-        lost, suspect = "nowhere", None
+        hung = None       # the read that ended a session last
+        lost, before = 0, None
         while True:
             try:
                 if not self.board.serving:
@@ -559,20 +617,21 @@ class Copy:
                     health = self.health()
                     self.check_disk(health, self.map)
                     self.check_spares(health, self.map)
-                    if suspect:
-                        self.check_drive(suspect[0])
-                        self.failed(*suspect, "the drive stopped answering, twice")
-                        suspect = None
                 self.passes()
                 self.check_spares(self.health(), self.map)
                 return
             except SessionLost as e:
                 print(f"\nthe board ended the session: {e}")
-                if suspect or (self.current is None and lost is None):
+                if self.current:
+                    if self.current == hung:
+                        self.map.unconfirmed = hung  # twice in the same place: a failed read
+                    hung, self.current = self.current, None
+                now = self.map.total("+"), self.errors
+                lost = lost + 1 if now == before else 1
+                before = now
+                if lost >= MAX_LOST:
                     raise Problem("stopping: the drive doesn't answer any more") from None
-                if self.current == lost:
-                    suspect = self.current
-                lost, self.current = self.current, None
+                time.sleep(2 ** (lost - 1))  # it may need a moment to recover
 
     def report(self):
         """What is still missing."""

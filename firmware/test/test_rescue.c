@@ -311,7 +311,7 @@ static void test_serve_bad_block_goes_on(void) {
 }
 
 /* 'h': the drive's own retries and "return bad data", with ARRE still off. */
-static void test_serve_last_resort(void) {
+static void last_resort(uint8_t key) {
     static const char *const REQ[] = {"r 50 1\n", "h\n", "r 50 1\n", "r 50 1\n", "r 49 2\n", "r 49 1\n", "q\n", NULL};
     static const uint8_t HARD[8] = {0x01, 0x06, 0xA8, 0x16};
     uint8_t want[512];
@@ -319,21 +319,30 @@ static void test_serve_last_resort(void) {
     setup();
     fake_zip.bad_from = 50;
     fake_zip.bad_count = 1;
+    fake_zip.bad_sense[0] = key;
+    fake_zip.bad_sense[1] = 0x11;
     for (int i = 0; i < 512; i++) want[i] = i >= 100 && i < 108 ? 0xEE : fake_zip_disk_byte(50, i);
-    int n = snprintf(head, sizeof head, "B 50 1 %08x 3 11 00\n", (unsigned)crc32_slow(want, 512));
+    int n = snprintf(head, sizeof head, "B 50 1 %08x %u 11 00\n", (unsigned)crc32_slow(want, 512), key);
+    char err[16];
+    snprintf(err, sizeof err, "E %u 11 00\nH\n", key);
     const char *p = serve(REQ) + 20;
-    CHECK(strncmp(p, "E 3 11 00\nH\n", 12) == 0);
+    CHECK(strncmp(p, err, 12) == 0);
     p += 12;
     for (int i = 0; i < 2; i++) {
         CHECK(strncmp(p, head, (size_t)n) == 0 && memcmp(p + n, want, 512) == 0);
         p += n + 512;
     }
-    CHECK(strncmp(p, "E 3 11 00\n", 10) == 0); /* only single blocks may come damaged */
+    CHECK(strncmp(p, err, 10) == 0); /* only single blocks may come damaged */
     p = check_data(p + 10, 49, 1);
     CHECK(strcmp(p, "ok\n") == 0);
     CHECK(memcmp(mode_while_serving, HARD, 8) == 0);
-    CHECK(fake_zip_reads() == 5); /* damaged data is never sent again from the buffer */
+    CHECK(fake_zip_reads() == 4); /* the second time it comes from the buffer, still as damaged */
     check_original();
+}
+
+static void test_serve_last_resort(void) {
+    last_resort(3);
+    last_resort(4);
 }
 
 static void test_serve_last_resort_refused(void) {

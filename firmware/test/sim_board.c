@@ -112,6 +112,7 @@ int main(void) {
     fake_zip.bad_from = (uint32_t)env("SIM_BAD", 0);
     fake_zip.bad_count = (uint32_t)env("SIM_BAD_COUNT", 0);
     if (env("SIM_BAD_KEY", 3) == 4) memcpy(fake_zip.bad_sense, "\x04\xE1\x00", 3);
+    fake_zip.bad_no_data = env("SIM_BAD_NO_DATA", 0) != 0;
     fake_zip.bad_retries = (int)env("SIM_BAD_RETRIES", 0);
     fake_zip.corrupt_read = (int)env("SIM_FLIP", 0);
     break_after = env("SIM_BREAK", 0);

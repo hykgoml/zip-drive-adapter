@@ -195,7 +195,7 @@ static void execute(void) {
             if (fake_zip.bad_count && lba < fake_zip.bad_from + fake_zip.bad_count && lba + (uint32_t)n > fake_zip.bad_from &&
                 !(fake_zip.bad_retries && st.mode[3] >= fake_zip.bad_retries)) {
                 const uint8_t *s = fake_zip.bad_sense;
-                damaged = n == 1 && (st.mode[2] & 0x20) && s[0] != 4; /* TB: the data comes anyway */
+                damaged = n == 1 && (st.mode[2] & 0x20) && !fake_zip.bad_no_data; /* TB: the data comes anyway */
                 if (!damaged) n = lba < fake_zip.bad_from ? (int)(fake_zip.bad_from - lba) : 0; /* the good ones come first */
                 if (s[0]) fail(s[0], s[1], s[2]);
                 else fail(3, 0x11, 0);

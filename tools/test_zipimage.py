@@ -6,6 +6,7 @@ import contextlib
 import io
 import os
 import pathlib
+import random
 import pty
 import re
 import signal
@@ -165,7 +166,7 @@ class ZipImageTest(unittest.TestCase):
     def test_nothing_readable(self):
         for key in 3, 4:
             self.assertEqual(self.run_tool(sense=key), 1, self.out)
-            self.assertEqual(self.reads(), 2)
+            self.assertEqual(self.reads(), 3)  # and two other places
             self.assertEqual(self.areas(), [(0, 2048 * 512, "?")])
 
     def test_block_that_hangs_the_drive(self):
@@ -179,15 +180,38 @@ class ZipImageTest(unittest.TestCase):
         self.assertEqual(self.reads(), 0)
 
     def test_last_resort_keeps_damaged_data_marked_bad(self):
-        self.assertEqual(self.run_tool("--last-resort", blocks=640, bad=200, bad_count=2), 1, self.out)
-        want = bytearray(disk(640))
-        for b in 200, 201:
-            want[b * 512 + 100:b * 512 + 108] = b"\xee" * 8
-        self.assertEqual(self.image.read_bytes(), want)
-        self.assertEqual([a for a in self.areas() if a[2] != "+"], [(200 * 512, 1024, "-")])
-        self.assertIn("damaged data was saved for: 200-201", self.out)
-        self.assertEqual(self.run_tool("--last-resort", blocks=640, bad=200, bad_count=2), 1, self.out)
-        self.assertEqual(self.reads(), 0)
+        for key in 3, 4:
+            faults = dict(blocks=640, bad=200, bad_count=2, bad_key=key)
+            self.assertEqual(self.run_tool("--last-resort", **faults), 1, self.out)
+            want = bytearray(disk(640))
+            for b in 200, 201:
+                want[b * 512 + 100:b * 512 + 108] = b"\xee" * 8
+            self.assertEqual(self.image.read_bytes(), want)
+            self.assertEqual([a for a in self.areas() if a[2] != "+"], [(200 * 512, 1024, "-")])
+            self.assertIn("damaged data was saved for: 200-201", self.out)
+            self.assertEqual(self.run_tool("--last-resort", **faults), 1, self.out)
+            self.assertEqual(self.reads(), 0)
+            self.image.unlink()
+            self.map.unlink()
+
+    def test_damaged_block_is_not_read_again_after_a_usb_error(self):
+        self.assertEqual(self.run_tool(blocks=640, bad=200, bad_count=1), 1, self.out)
+        self.assertEqual(self.run_tool("--last-resort", blocks=640, bad=200, bad_count=1, corrupt=1), 1, self.out)
+        self.assertIn("damaged data was saved for: 200", self.out)
+        self.assertEqual(self.reads(), 2)  # the block and the check of the drive
+
+    def test_last_resort_settings_after_a_lost_session(self):
+        self.assertEqual(self.run_tool(blocks=640, bad=200, bad_count=3), 1, self.out)
+        self.assertEqual(self.run_tool("--last-resort", blocks=640, bad=200, bad_count=3, bad_retries=22, hang=201), 1,
+                         self.out)
+        self.assertEqual([a for a in self.areas() if a[2] != "+"], [(201 * 512, 512, "-")])
+
+    def test_spares_are_checked_at_the_end(self):
+        self.assertEqual(self.run_tool(blocks=640, spare_drop=5), 1, self.out)
+        self.assertIn("spare", self.out)
+
+    def test_advice_survives_a_failed_restart(self):
+        self.assertEqual(self.run_tool(die=5, dead=1, no_restore=3, mode="8803"), 1, self.out)
 
     def test_last_resort_can_succeed(self):
         self.assertEqual(self.run_tool(blocks=640, bad=200, bad_count=2, bad_retries=22), 1, self.out)
@@ -196,9 +220,9 @@ class ZipImageTest(unittest.TestCase):
         self.assertEqual(self.image.read_bytes(), disk(640))
 
     def test_last_resort_without_data(self):
-        self.assertEqual(self.run_tool("--last-resort", blocks=640, bad=200, bad_count=2, bad_key=4), 1, self.out)
+        self.assertEqual(self.run_tool("--last-resort", blocks=640, bad=200, bad_count=2, bad_key=4, bad_no_data=1), 1, self.out)
         self.assertNotIn("damaged data", self.out)
-        self.assertEqual(self.run_tool("--last-resort", blocks=640, bad=200, bad_count=2, bad_key=4), 1, self.out)
+        self.assertEqual(self.run_tool("--last-resort", blocks=640, bad=200, bad_count=2, bad_key=4, bad_no_data=1), 1, self.out)
         self.assertEqual(self.reads(), 0)
 
     def test_stops_when_spares_drop(self):
@@ -212,7 +236,7 @@ class ZipImageTest(unittest.TestCase):
 
     def test_gives_up_on_a_dead_drive(self):
         self.assertEqual(self.run_tool(die=5, dead=1, blocks=640), 1, self.out)
-        self.assertEqual(self.reads(), 5 + 2)  # twice in the same place, then the check
+        self.assertEqual(self.reads(), 5 + 3)  # twice in the same place, then the check, twice
         self.assertEqual(self.areas()[-1][2], "?")
 
     def test_interrupt_and_resume(self):
@@ -384,6 +408,255 @@ class ZipImageTest(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
         self.assertNotIn("Traceback", p.stderr)
         self.assertFalse(self.image.exists())
+
+
+class ModelBoard:
+    """Stands in for the board and drive, for sequences that sim_board can't make."""
+
+    def __init__(self, blocks=8192, bad=(), hang=()):
+        self.blocks, self.bad, self.hang = blocks, set(bad), set(hang)
+        self.serving, self.hard = True, False
+        self.log = []            # (block, count, worked)
+        self.failing_starts = 0  # after each hang
+        self.starts_to_fail = 0
+        self.on_read = lambda block, count: None
+
+    def start(self):
+        if self.starts_to_fail:
+            self.starts_to_fail -= 1
+            raise zipimage.SessionLost("not ready")
+        self.serving, self.hard = True, False
+
+    def last_resort(self):
+        self.hard = True
+
+    def status(self):
+        page = bytearray(63)
+        page[0] = 2
+        page[5:9] = (self.blocks - 1).to_bytes(4, "big")
+        page[14] = page[18] = 126
+        page[22:40] = b"MODEL0000000000001"
+        return bytes(page)
+
+    def read(self, block, count):
+        assert self.serving
+        self.on_read(block, count)
+        wanted = set(range(block, block + count))
+        self.log.append((block, count, not wanted & (self.bad | self.hang)))
+        if wanted & self.hang:
+            self.serving = False
+            self.starts_to_fail = self.failing_starts
+            raise zipimage.SessionLost("hung")
+        if wanted & self.bad:
+            raise zipimage.ReadError(4, 0xE1, 0)
+        return b"".join(b.to_bytes(4, "big") * 128 for b in range(block, block + count))
+
+    def failed(self):
+        return [(b, n) for b, n, ok in self.log if not ok]
+
+
+class PassesTest(unittest.TestCase):
+    """The order of reads, and what happens after failures."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.image = pathlib.Path(self.dir.name) / "m.img"
+        self.map = pathlib.Path(self.dir.name) / "m.img.map"
+        for patcher in (mock.patch.object(zipimage.time, "sleep"),
+                        mock.patch.object(zipimage, "sync", lambda f: f.flush())):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        random.seed(1)
+
+    def copy(self, board, max_errors=1000, last_resort=False):
+        """One run of the program. Returns how it ended."""
+        board.serving, board.starts_to_fail = True, 0
+        copy = zipimage.Copy(board, self.image, self.map, 512, False, max_errors, last_resort)
+        out = io.StringIO()
+        ended = None
+        with contextlib.redirect_stdout(out):
+            copy.open()
+            try:
+                copy.run()
+            except (zipimage.Problem, KeyboardInterrupt) as e:
+                ended = e
+            copy.save()
+        copy.file.close()
+        self.out = out.getvalue()
+        return ended
+
+    def missing(self):
+        return [(p // 512, n // 512, s) for p, n, s in zipimage.Map.load(self.map).areas if s != "+"]
+
+    def test_jumps_grow_and_start_over(self):
+        board = ModelBoard(bad=[*range(64, 1024), 4096])
+        self.assertIsNone(self.copy(board))
+        chunks = [b // 64 for b, n, _ in board.log if n == 64]
+        self.assertEqual(chunks[:7], [0, 1, 3, 6, 11, 20, 21])  # jumps of 1, 2, 4, 8
+        i = chunks.index(64)
+        self.assertEqual(chunks[i + 1], 66)
+
+    def test_trims_from_both_ends(self):
+        board = ModelBoard(blocks=640, bad=[200, 210])
+        self.assertIsNone(self.copy(board))
+        singles = [b for b, n, _ in board.log if n == 1 and 192 <= b < 256]
+        self.assertEqual(singles, [*range(192, 201), *range(255, 209, -1), *range(201, 210)])
+
+    def test_hang_is_limited_whatever_the_restart_does(self):
+        for failing in 0, 1, 2, 3, 100:
+            board = ModelBoard(blocks=1024, hang=[300])
+            board.failing_starts = failing
+            for run in range(6):
+                self.copy(board, max_errors=5)
+                hangs = len(board.failed())
+                self.assertLessEqual(hangs, 2 * (run + 1) + 2, failing)
+                if self.missing() == [(300, 1, "-")]:
+                    break
+            if failing < 2:
+                self.assertEqual(self.missing(), [(300, 1, "-")], failing)
+            self.image.unlink()
+            self.map.unlink()
+
+    def test_gives_up_when_sessions_cannot_be_started(self):
+        board = ModelBoard(blocks=1024, hang=[300])
+        board.failing_starts = 10 ** 6
+        self.assertIsInstance(self.copy(board), zipimage.Problem)
+        self.assertEqual(10 ** 6 - board.starts_to_fail, zipimage.MAX_LOST - 1)
+        self.assertEqual(len(board.failed()), 1)
+
+    def test_interrupt_during_the_check_does_not_repeat_the_failed_read(self):
+        board = ModelBoard(blocks=640, bad=[200])
+
+        def interrupt(block, count):
+            if board.log and not board.log[-1][2]:
+                raise KeyboardInterrupt
+        board.on_read = interrupt
+        self.assertIsInstance(self.copy(board), KeyboardInterrupt)
+        self.assertEqual(board.failed(), [(192, 64)])
+        board.on_read = lambda block, count: None
+        self.assertIsNone(self.copy(board))
+        self.assertEqual(board.failed(), [(192, 64), (200, 1)])
+        self.assertEqual(self.missing(), [(200, 1, "-")])
+
+    def test_lost_session_during_the_check_does_not_repeat_the_failed_read(self):
+        board = ModelBoard(blocks=640, bad=[200])
+        lost = []
+
+        def lose(block, count):
+            if board.log and not board.log[-1][2] and not lost:
+                lost.append(block)
+                board.serving = False
+                raise zipimage.SessionLost("hung")
+        board.on_read = lose
+        self.assertIsNone(self.copy(board))
+        self.assertTrue(lost)
+        self.assertEqual(board.failed(), [(192, 64), (200, 1)])
+
+    def test_failures_are_saved_at_once(self):
+        board = ModelBoard(blocks=640, bad=[200])
+        maps = []
+
+        def look(block, count):
+            if board.log and not board.log[-1][2]:
+                maps.append(self.map.read_text())  # what a crash during the check would leave
+        board.on_read = look
+        self.copy(board)
+        self.assertIn(f"unconfirmed: {192 * 512} {64 * 512} *", maps[0])
+
+    def test_failing_drive_marks_nothing_even_later(self):
+        board = ModelBoard(blocks=640, bad=[200])
+
+        def die(block, count):
+            if board.log and not board.log[-1][2]:
+                raise zipimage.ReadError(4, 0xE1, 0)
+        self.copy(board, max_errors=1)  # the chunk is marked
+        board.on_read = die
+        self.assertIsInstance(self.copy(board), zipimage.Problem)
+        self.assertNotIn("-", [s for _, _, s in self.missing()])
+        self.assertIsNone(zipimage.Map.load(self.map).unconfirmed)  # the block may be fine
+        board.on_read = lambda block, count: None
+        self.assertIsNone(self.copy(board))
+        self.assertEqual(self.missing(), [(200, 1, "-")])
+
+    def test_checks_use_different_blocks_away_from_trouble(self):
+        board = ModelBoard(bad=[*range(11), *range(3000, 3020)])
+        self.assertIsNone(self.copy(board))
+        checks = [board.log[i + 1][0] for i, (b, n, ok) in enumerate(board.log[:-1]) if not ok]
+        for before, after in zip(checks, checks[1:]):
+            self.assertGreaterEqual(abs(before - after), zipimage.FAR)
+        for b in checks[2:]:
+            self.assertGreater(min(abs(b - x) for x in board.bad), 32)
+
+    def test_two_bad_areas_half_a_disk_apart(self):
+        board = ModelBoard(bad=[*range(64), *range(4096, 4160)])
+        self.assertIsNone(self.copy(board))
+        self.assertEqual(self.missing(), [(0, 64, "-"), (4096, 64, "-")])
+
+    def test_random_disks(self):
+        """Whatever happens: runs end, failed reads aren't repeated, and the marks are true."""
+        for seed in range(int(os.environ.get("SEEDS", 150))):
+            rnd = random.Random(seed)
+            blocks = rnd.choice([100, 640, 1000, 3000])
+            spots = [range(s, s + rnd.choice([1, 2, 5, 70])) for s in rnd.sample(range(blocks), rnd.randint(0, 4))]
+            bad = {b for s in spots for b in s if b < blocks}
+            hang = set(rnd.sample(range(blocks), rnd.choice([0, 0, 1, 2])))
+            board = ModelBoard(blocks, bad - hang, hang)
+
+            def disturb(block, count):
+                x = rnd.random()
+                if x < 0.002:
+                    raise KeyboardInterrupt
+                if x < 0.004:
+                    board.serving = False
+                    raise zipimage.SessionLost("glitch")
+            board.on_read = disturb
+            resort = False
+            for run in range(200):
+                board.failing_starts = rnd.choice([0, 0, 1, 2])
+                before = len(board.failed())
+                limit = rnd.choice([1, 3, 10])
+                ended = self.copy(board, max_errors=limit, last_resort=resort)
+                self.assertLessEqual(len(board.failed()) - before, 2 * limit + 4, seed)
+                if isinstance(ended, zipimage.DriveFailing) and "can't read other parts" in str(ended):
+                    break  # too little left to compare with
+                if ended is None:
+                    if resort:
+                        break
+                    resort = True
+            else:
+                self.fail(f"seed {seed}: never finished")
+            image = self.image.read_bytes()
+            m = zipimage.Map.load(self.map)
+            for p, n, s in m.areas:
+                for b in range(p // 512, (p + n) // 512):
+                    if s == "+":
+                        self.assertNotIn(b, bad | hang, seed)
+                        self.assertEqual(image[b * 512:b * 512 + 512], b.to_bytes(4, "big") * 128, seed)
+                    elif s == "-":
+                        self.assertIn(b, bad | hang, seed)
+                    elif ended is None:
+                        self.fail(f"seed {seed}: block {b} is still {s}")
+            for read in set(board.failed()):
+                hung = set(range(read[0], read[0] + read[1])) & hang
+                # One try, one last resort, and by chance one check of the drive in an untried
+                # area. Hangs come twice each, and again if a run ended between.
+                self.assertLessEqual(board.failed().count(read), 10 if hung else 3, (seed, read))
+            self.image.unlink()
+            self.map.unlink()
+
+    def test_map_of_the_previous_version(self):
+        board = ModelBoard(blocks=2048, bad=[1100])
+        good = b"".join(b.to_bytes(4, "big") * 128 for b in range(1088))
+        self.image.write_bytes(good)
+        self.map.write_text("# Mapfile. Created by zipimage.py\n# zip serial: MODEL0000000000001\n"
+                            "# zip image: m.img\n# zip spares: 126 126\n0x00090000     ?               1\n"
+                            "0x00000000  0x00088000  +\n0x00088000  0x00008000  *\n0x00090000  0x00070000  ?\n")
+        self.assertIsNone(self.copy(board, max_errors=3))
+        self.assertEqual(self.missing(), [(1100, 1, "-")])
+        self.assertEqual(len(board.failed()), 1)
+        self.assertEqual(self.image.stat().st_size, 2048 * 512)
+        self.assertNotIn(0, [b for b, n, _ in board.log if n == 64])
 
 
 class MapTest(unittest.TestCase):
