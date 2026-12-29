@@ -59,6 +59,7 @@ typedef struct {
     int sense_len;             /* bytes REQUEST SENSE returns (default 18) */
     uint8_t sense_status;      /* its SCSI status */
     unsigned read_delay_us;    /* before the first data byte of a READ */
+    uint32_t bad_from, bad_count; /* READs reaching these blocks fail with 3/11/00 */
     int corrupt_read;          /* flip a bit in byte 300 of the nth READ (1 = first) */
     bool mode_refused;         /* MODE SELECT fails with 5/26 */
     bool mode_ignored;         /* MODE SELECT says GOOD but changes nothing */

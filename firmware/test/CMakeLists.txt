@@ -10,7 +10,7 @@ set(SRC_DIR ${CMAKE_CURRENT_LIST_DIR}/../src)
 set(FW_SRC board.c bus.c leds.c console.c exercise.c scan.c ppa_port.c ppa.c imm_probe.c disk.c zip.c features.c mode_page.c rescue.c)
 set(TESTS fake bus leds console exercise scan ppa_port ppa imm_probe disk zip features rescue)
 
-add_compile_options(-Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer)
+add_compile_options(-Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer)
 add_link_options(-fsanitize=address,undefined)
 
 list(TRANSFORM FW_SRC PREPEND ${SRC_DIR}/)

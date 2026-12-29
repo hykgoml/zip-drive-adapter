@@ -122,7 +122,7 @@ static const cmd_t CMDS[] = {
     {"read", "read <block> [force]  (print one 512-byte block of the disk; read-only)", cmd_read, true},
     {"eject", "eject [force]  (eject the disk)", cmd_eject, true},
     {"features", "features [force]  (ask the drive what it supports; needs a disk; queries only)", cmd_features, true},
-    {"rescue", "rescue check [force]  (try the gentle read settings, then restore the originals)", cmd_rescue, true},
+    {"rescue", "rescue <check|serve> [force]  (check: try the gentle read settings; serve: for tools/zipimage.py)", cmd_rescue, true},
 };
 #define N_CMDS (sizeof CMDS / sizeof CMDS[0])
 
@@ -303,9 +303,11 @@ static const char *cmd_features(int argc, char **argv) {
 }
 
 static const char *cmd_rescue(int argc, char **argv) {
-    if (argc < 2 || strcmp(argv[1], "check") != 0) return "the only action so far is 'check'";
-    if (argc > 3 || (argc == 3 && strcmp(argv[2], "force") != 0)) return "after 'check' only 'force' is allowed";
-    return rescue_check_run(argc == 3);
+    if (argc < 2) return "missing action";
+    bool check = strcmp(argv[1], "check") == 0;
+    if (!check && strcmp(argv[1], "serve") != 0) return "the action must be check or serve";
+    if (argc > 3 || (argc == 3 && strcmp(argv[2], "force") != 0)) return "after the action only 'force' is allowed";
+    return check ? rescue_check_run(argc == 3) : rescue_serve_run(argc == 3);
 }
 
 static const char *cmd_read(int argc, char **argv) {

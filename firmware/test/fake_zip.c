@@ -31,7 +31,7 @@ static uint64_t c8_since;
 static uint32_t settled;     /* guaranteed us since data or control last changed */
 static int resets, selects;
 static uint8_t done_cdb[10];
-static uint8_t reply[512];    /* data of the current command */
+static uint8_t reply[64 * 512];    /* data of the current command */
 static size_t reply_len;
 static uint8_t scsi_status;
 static uint8_t sense[3];      /* waiting for REQUEST SENSE */
@@ -183,16 +183,22 @@ static void execute(void) {
         break;
     case 0x28: /* READ(10) */
         reads++;
-        if (c[7] != 0 || c[8] != 1) error("read of other than one block");
+        if (c[7] != 0 || c[8] < 1 || c[8] > 64) error("read of other than 1 to 64 blocks");
         if (not_ready()) break;
         if (fake_zip.read_sense[0]) {
             fail(fake_zip.read_sense[0], fake_zip.read_sense[1], fake_zip.read_sense[2]);
-        } else if (lba >= fake_zip.blocks) {
+        } else if (lba + c[8] > fake_zip.blocks) {
             fail(5, 0x21, 0);
         } else {
-            for (int i = 0; i < 512; i++) reply[i] = fake_zip_disk_byte(lba, i);
+            int n = c[8];
+            if (fake_zip.bad_count && lba < fake_zip.bad_from + fake_zip.bad_count && lba + (uint32_t)n > fake_zip.bad_from) {
+                n = lba < fake_zip.bad_from ? (int)(fake_zip.bad_from - lba) : 0; /* the good ones come first */
+                fail(3, 0x11, 0);
+            }
+            for (int b = 0; b < n; b++)
+                for (int i = 0; i < 512; i++) reply[b * 512 + i] = fake_zip_disk_byte(lba + (uint32_t)b, i);
             if (reads == fake_zip.corrupt_read) reply[300] ^= 0x10;
-            reply_len = fake_zip.read_len;
+            reply_len = n == 1 ? fake_zip.read_len : (size_t)n * 512;
             delay = fake_zip.read_delay_us;
         }
         break;

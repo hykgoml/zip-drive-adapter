@@ -71,9 +71,14 @@ disk_result_t disk_capacity(uint8_t id, uint32_t *blocks, uint32_t *block_size) 
 }
 
 disk_result_t disk_read_block(uint8_t id, uint32_t block, uint8_t buf[DISK_BLOCK]) {
+    return disk_read_blocks(id, block, 1, buf);
+}
+
+disk_result_t disk_read_blocks(uint8_t id, uint32_t block, uint32_t count, uint8_t *buf) {
+    if (count == 0 || count > DISK_CHUNK) return (disk_result_t){.err = DISK_LINK, .link = PPA_REFUSED};
     const uint8_t cdb[10] = {0x28, 0, (uint8_t)(block >> 24), (uint8_t)(block >> 16),
-                             (uint8_t)(block >> 8), (uint8_t)block, 0, 0, 1, 0};
-    return command(id, cdb, sizeof cdb, buf, DISK_BLOCK);
+                             (uint8_t)(block >> 8), (uint8_t)block, 0, 0, (uint8_t)count, 0};
+    return command(id, cdb, sizeof cdb, buf, count * DISK_BLOCK);
 }
 
 disk_result_t disk_eject(uint8_t id) {

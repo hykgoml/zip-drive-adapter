@@ -244,7 +244,7 @@ static void test_refused_after_fault(void) {
 static void test_help_and_version(void) {
     setup();
     CHECK_CONTAINS(run("help"), "  zip [force]");
-    CHECK_CONTAINS(run("info"), "zipbridge bring-up 0.6,");
+    CHECK_CONTAINS(run("info"), "zipbridge bring-up 0.7,");
 }
 
 /* ---- disk and read ---- */

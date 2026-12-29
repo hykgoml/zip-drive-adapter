@@ -36,6 +36,8 @@ void disk_set_patience(uint32_t ms);
 disk_result_t disk_test_ready(uint8_t id);
 disk_result_t disk_capacity(uint8_t id, uint32_t *blocks, uint32_t *block_size);
 disk_result_t disk_read_block(uint8_t id, uint32_t block, uint8_t buf[DISK_BLOCK]);
+#define DISK_CHUNK 64u /* most blocks per read */
+disk_result_t disk_read_blocks(uint8_t id, uint32_t block, uint32_t count, uint8_t *buf);
 disk_result_t disk_eject(uint8_t id);
 
 /* The error recovery settings: mode page 01 without its two header bytes. Byte 0

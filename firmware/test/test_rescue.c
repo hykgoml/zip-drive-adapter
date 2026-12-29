@@ -218,13 +218,174 @@ static void test_no_disk(void) {
     check_original();
 }
 
+/* ---- serve ---- */
+
+/* The Mac's side: sends the next request once the board has answered the last. */
+static const char *const *script;
+static size_t answered_len;
+static uint8_t mode_while_serving[8];
+static void mac(const fake_call_t *c) {
+    if (*script && fake_io_output_len() != answered_len && !fake_zip_selected() &&
+        strstr(fake_io_output(), "RESCUE 1 ")) {
+        answered_len = fake_io_output_len();
+        memcpy(mode_while_serving, fake_zip_mode(), 8);
+        fake_io_push(*script++);
+    }
+    event_later(c);
+}
+
+static const char *serve(const char *const *requests) {
+    script = requests;
+    answered_len = 0;
+    event_at = 0;
+    fake_on_op = mac;
+    return run("rescue serve");
+}
+
+static uint32_t crc32_slow(const uint8_t *d, size_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    while (n--) {
+        c ^= *d++;
+        for (int i = 0; i < 8; i++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+/* Checks a D answer at p; returns what follows it. */
+static const char *check_data(const char *p, uint32_t block, uint32_t count) {
+    static uint8_t want[64 * 512];
+    char head[64];
+    for (uint32_t b = 0; b < count; b++)
+        for (int i = 0; i < 512; i++) want[b * 512 + (uint32_t)i] = fake_zip_disk_byte(block + b, i);
+    int n = snprintf(head, sizeof head, "D %u %u %08x\n", (unsigned)block, (unsigned)count,
+                     (unsigned)crc32_slow(want, count * 512));
+    CHECK(strncmp(p, head, (size_t)n) == 0);
+    CHECK(memcmp(p + n, want, count * 512) == 0);
+    return p + n + count * 512;
+}
+
+static void test_serve_reads(void) {
+    static const char *const REQ[] = {"r 0 1\n", "r 100 64\n", "r 196600 8\n", "q\n", NULL};
+    CHECK(crc32_slow((const uint8_t *)"123456789", 9) == 0xCBF43926u);
+    setup();
+    const char *p = serve(REQ);
+    CHECK(strncmp(p, "RESCUE 1 196608 512\n", 20) == 0);
+    p = check_data(p + 20, 0, 1);
+    p = check_data(p, 100, 64);
+    p = check_data(p, 196600, 8);
+    CHECK(strcmp(p, "ok\n") == 0);
+    CHECK(fake_zip_reads() == 3 && memcmp(mode_while_serving, GENTLE, 8) == 0);
+    check_original();
+}
+
+static void test_serve_bad_block_goes_on(void) {
+    static const char *const REQ[] = {"r 0 64\n", "r 0 40\n", "q\n", NULL};
+    setup();
+    fake_zip.bad_from = 50;
+    fake_zip.bad_count = 1;
+    const char *p = serve(REQ);
+    CHECK(strncmp(p, "RESCUE 1 196608 512\nE 3 11 00\n", 30) == 0); /* and none of the 50 good blocks */
+    p = check_data(p + 30, 0, 40);
+    CHECK(strcmp(p, "ok\n") == 0);
+    check_original();
+}
+
+static void test_serve_status(void) {
+    static const char *const REQ[] = {"s\n", "q\n", NULL};
+    static fake_query_t q;
+    memset(&q, 0, sizeof q);
+    memcpy(q.cdb, "\x06\0\x02\0\x3F\0", 6);
+    memcpy(q.sense, "\x05\x24\x00", 3);
+    setup();
+    fake_zip.queries = &q;
+    fake_zip.n_queries = 1;
+    CHECK(strcmp(serve(REQ), "RESCUE 1 196608 512\nS -\nok\n") == 0);
+    check_original();
+    memset(q.sense, 0, 3);
+    q.reply_len = 63;
+    memcpy(q.reply, "\x02\x3D\x00\xFF", 4);
+    CHECK_CONTAINS(serve(REQ), "\nS 023D00FF0000");
+    CHECK(strlen(strstr(fake_io_output(), "\nS ")) == 3 + 126 + 1 + 3);
+    check_original();
+}
+
+static void test_serve_bad_requests(void) {
+    static const char *const BAD[] = {"r 0 0\n", "r 0 65\n", "r 196608 1\n", "r 196600 9\n", "r 4294967295 2\n",
+                                      "r 99999999999 1\n", "r 0\n", "r 0 1 2\n", "r -1 1\n", "x\n", "ss\n",
+                                      "r 0000000000000000000000000000000000000000000000000 1\n"};
+    for (size_t i = 0; i < sizeof BAD / sizeof BAD[0]; i++) {
+        const char *req[] = {BAD[i], NULL};
+        setup();
+        CHECK_CONTAINS(serve(req), "error: bad request\n");
+        CHECK(fake_zip_reads() == 0);
+        check_original();
+    }
+}
+
+static void test_serve_ends_when_settings_may_be_lost(void) {
+    static const char *const REQ[] = {"r 0 1\n", "r 1 1\n", NULL};
+    setup();
+    memcpy(fake_zip.read_sense, "\x06\x28\x00", 3); /* disk changed */
+    CHECK_CONTAINS(serve(REQ), "error: drive reports a reset or disk change (sense 6/28/00)\n");
+    CHECK(fake_zip_reads() == 1);
+    check_original();
+    setup();
+    stop(0x28, ZIP_DATA, 100);
+    fake_zip.wrong_phase = true;
+    CHECK_CONTAINS(serve(REQ), "error: stopped at data: unexpected phase, status 0xC0\n");
+    CHECK(fake_zip_reads() == 1);
+    check_original();
+}
+
+/* ESC or a closed port, while idle and while reading. */
+static void test_serve_stops(void) {
+    static const char *const ESC[] = {"\x1B", NULL}, *const READ[] = {"r 0 1\n", NULL}, *const NONE[] = {NULL};
+    setup();
+    CHECK_CONTAINS(serve(ESC), "\nok\n");
+    check_original();
+    setup();
+    script = NONE;
+    answered_len = 0;
+    unplug = true;
+    event_at = fake_now() + 3000000;
+    fake_on_op = mac;
+    run("rescue serve");
+    CHECK_CONTAINS(fake_io_output(), "\nerror: cancelled\n");
+    check_original();
+    for (int u = 0; u < 2; u++) {
+        setup();
+        stop(0x28, ZIP_DATA, 100);
+        script = READ;
+        answered_len = 0;
+        unplug = u != 0;
+        event_at = fake_now() + 3000000;
+        fake_on_op = mac;
+        CHECK_CONTAINS(run("rescue serve"), "\nerror: cancelled\n");
+        CHECK(fake_zip_reads() == 1);
+        check_original();
+    }
+}
+
+static void test_serve_refuses_a_bad_start(void) {
+    static const char *const REQ[] = {"q\n", NULL};
+    setup();
+    fake_zip.mode_ignored = true;
+    CHECK_CONTAINS(serve(REQ), "error: the drive did not take the settings");
+    CHECK_LACKS(fake_io_output(), "RESCUE 1");
+    setup();
+    fake_zip.block_size = 2048;
+    CHECK_CONTAINS(serve(REQ), "error: unsupported block size: 2048 bytes\n");
+    CHECK_LACKS(fake_io_output(), "RESCUE 1");
+    CHECK(fake_zip_mode_selects() == 0);
+}
+
 static void test_arguments(void) {
     setup();
-    CHECK_CONTAINS(run("rescue"), "error: the only action so far is 'check'");
-    CHECK_CONTAINS(run("rescue disk"), "error: the only action so far is 'check'");
-    CHECK_CONTAINS(run("rescue check 1"), "error: after 'check' only 'force' is allowed");
+    CHECK_CONTAINS(run("rescue"), "error: missing action");
+    CHECK_CONTAINS(run("rescue disk"), "error: the action must be check or serve");
+    CHECK_CONTAINS(run("rescue check 1"), "error: after the action only 'force' is allowed");
     CHECK(fake_zip_selects() == 0);
-    CHECK_CONTAINS(run("help"), "  rescue check [force]");
+    CHECK_CONTAINS(run("help"), "  rescue <check|serve> [force]");
 }
 
 /* Long simulated waits: ctest runs this in parts, as "test_rescue <part> <parts>". */
@@ -245,6 +406,13 @@ int main(int argc, char **argv) {
     PART(test_unreadable_after_reset);
     PART(test_bus_fault_tells_about_the_settings);
     PART(test_no_disk);
+    PART(test_serve_reads);
+    PART(test_serve_bad_block_goes_on);
+    PART(test_serve_status);
+    PART(test_serve_bad_requests);
+    PART(test_serve_ends_when_settings_may_be_lost);
+    PART(test_serve_stops);
+    PART(test_serve_refuses_a_bad_start);
     PART(test_arguments);
     return test_report();
 }

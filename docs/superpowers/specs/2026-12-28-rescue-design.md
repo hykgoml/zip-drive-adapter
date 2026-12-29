@@ -27,6 +27,35 @@ Steps, each with its own tests, code review and hardware check:
 - Passes: large chunks with few retries, skipping past trouble; then the gaps block by block; then more retries; last, bad blocks with "return bad data" (TB) on, always marked as damaged.
 - It stops by itself on hardware errors (sense key 4) or when the spare counts drop.
 
+## Step 2: `rescue serve [force]` and `tools/zipimage.py`
+
+`rescue serve` starts like `rescue check`, keeps the gentle settings on, and answers requests from the Mac program until `q`, ESC, a disconnect or a fatal error. Then it restores the settings as in step 1. The console's `ok` or `error: ...` line ends the session.
+
+| Request (one line) | Answer |
+|---|---|
+| (start) | `RESCUE 1 <blocks> 512` |
+| `r <block> <count>`, count 1 to 64 | `D <block> <count> <crc32>` and then count x 512 raw bytes; or `E <key> <asc> <ascq>` (hex) if the drive reports a problem |
+| `s` | `S <hex>`, the Iomega disk status page, or `S -` |
+| `q` | the session ends |
+
+- The Mac sends one request at a time. Any byte that arrives while the board is reading cancels the session.
+- A link error or a unit attention (reset, disk changed) ends the session, because the settings may be lost. The Mac program starts a new one, at most 3 times without progress.
+- A chunk is read completely before anything is sent, so a failed read never sends partial data.
+- The CRC-32 (as in zlib) covers the way from the board to the Mac only. Nothing protects the parallel link; two images are compared for that.
+
+`zipimage.py IMAGE [--port PORT] [--map MAP]`, Python standard library only:
+
+- Reads in 64-block chunks. A bad CRC is asked for again, at most 3 times.
+- The map (default `IMAGE.map`) is a GNU ddrescue map file, written atomically at most every 5 s, after the image data has been flushed.
+- Resuming: the map also holds a comment with the disk's serial number; another disk is refused. An existing image without a map is never overwritten.
+- A chunk that can't be read is marked non-trimmed (`*`) for step 3. The program stops after 10 such chunks, at once on a hardware error (key 4), and when the number of spare sectors drops. It checks the spares every 16 MB.
+- Ctrl-C saves the map and ends the session properly.
+- Exit status: 0 complete, 1 incomplete, 2 could not start.
+
+Tests: the board side in `test_rescue`; the program against `sim_board`, which is the real firmware code and the simulated drive behind a pseudo-terminal.
+
+Hardware check: image a healthy disk twice; both files must be identical, block 0 must match `read 0`, and `features` must be unchanged. Note the speed.
+
 ## Step 1: `rescue check [force]`
 
 Needs a disk. Starts like `disk`, then:
