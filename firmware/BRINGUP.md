@@ -196,7 +196,7 @@ ok
 
 ## Disk check (`disk`, `read`)
 
-Result, 2026-12-28, firmware 0.3, Z100P2, Mac-formatted Zip 100 disk: steps 1–3 pass. 196,608 blocks; `read 0` identical 5 of 5 times; the size in the disk's own block 0 and its partition map agree with the drive. Step 4 (no disk) not done yet.
+Result, 2026-12-28, firmware 0.3, Z100P2, Mac-formatted Zip 100 disk: steps 1–3 pass. 196,608 blocks; `read 0` identical 5 of 5 times; the size in the disk's own block 0 and its partition map agree with the drive. Step 4 passes too, with `eject` (firmware 0.4).
 
 Both commands are read-only: the firmware has no write or format command. `eject` ejects the disk. Use a **Zip 100** disk (a Zip 100 drive ejects 250MB disks at once).
 

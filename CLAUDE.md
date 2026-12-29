@@ -73,7 +73,7 @@ DB25 pins 18–25 are GND.
   - Layers: `ppa_port` (PC register values to pins, the only place that translates), `ppa` (driver, reusable in the bridge), `imm_probe`, `zip` (command).
   - Spec: `docs/superpowers/specs/2026-12-28-zip-inquiry-design.md`. Hardware steps: `firmware/BRINGUP.md`, "Zip drive check".
   - With a drive attached, don't use `walk`, `pattern`, `scan`, `dir out` or `ctrl`.
-- **`disk` and `read` commands (firmware 0.3, branch `disk-read`, on top of `zip-inquiry`):** disk size and one-block dump, read-only. Works on the real drive (2026-12-28) with a Mac-formatted Zip 100 disk: 196,608 blocks, repeat reads identical. `disk` with no disk inserted is not checked on hardware yet.
+- **`disk` and `read` commands (firmware 0.3, branch `disk-read`, on top of `zip-inquiry`):** disk size and one-block dump, read-only. Works on the real drive (2026-12-28) with a Mac-formatted Zip 100 disk: 196,608 blocks, repeat reads identical. `eject` and `disk` with no disk also work.
   - `disk.c` (SCSI commands over `ppa`, reusable in the bridge); the commands are in `zip.c`. `fake_zip` flags any command outside the read-only set plus eject. The drive's eject button is broken, so `eject` (firmware 0.4) is how the disk comes out.
   - Spec: `docs/superpowers/specs/2026-12-28-disk-read-design.md`. Hardware steps: `firmware/BRINGUP.md`, "Disk check".
 - **Next:** USB MSC (read-only first).
