@@ -6,9 +6,9 @@
 
 #include "ppa.h"
 
-/* Read-only SCSI disk commands over PPA. No printing, no waiting for the disk.
+/* SCSI disk commands over PPA. No printing, no waiting for the disk.
  * Each call sends one command and, if the drive reports a problem, fetches the
- * sense data. Never writes, formats, ejects or controls the motor. */
+ * sense data. Never writes or formats; only disk_eject ejects. */
 
 #define DISK_BLOCK 512u
 
@@ -31,5 +31,6 @@ typedef struct {
 disk_result_t disk_test_ready(uint8_t id);
 disk_result_t disk_capacity(uint8_t id, uint32_t *blocks, uint32_t *block_size);
 disk_result_t disk_read_block(uint8_t id, uint32_t block, uint8_t buf[DISK_BLOCK]);
+disk_result_t disk_eject(uint8_t id);
 
 #endif

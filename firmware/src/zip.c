@@ -21,6 +21,7 @@
 #define SCSI_STATUS_MASK 0x3Eu
 #define SCSI_BUSY 0x08u
 #define SPIN_UP_US 15000000u
+#define EJECT_US   5000000u
 
 static char msg[120];
 
@@ -175,14 +176,13 @@ static const char *disk_error(const disk_result_t *r) {
     return msg;
 }
 
-/* Waits until the disk is ready, then reads its size. False = *err is set. */
-static bool open_disk(uint8_t id, uint32_t *blocks, uint32_t *block_size, const char **err) {
+/* Repeats a command until the disk is ready for it. False = *err is set. */
+static bool when_ready(disk_result_t (*cmd)(uint8_t), uint8_t id, const char **err) {
     uint64_t start = hal_time_us();
     bool told = false;
-    disk_result_t r;
     for (;;) {
-        r = disk_test_ready(id);
-        if (r.err == DISK_OK) break;
+        disk_result_t r = cmd(id);
+        if (r.err == DISK_OK) return true;
         bool busy = r.err == DISK_STATUS && (r.scsi_status & SCSI_STATUS_MASK) == SCSI_BUSY;
         bool attention = r.err == DISK_SENSE && r.key == 6; /* just reset, or disk changed */
         if ((!busy && !attention && !spinning_up(&r)) || hal_time_us() - start >= SPIN_UP_US) {
@@ -198,7 +198,12 @@ static bool open_disk(uint8_t id, uint32_t *blocks, uint32_t *block_size, const 
             return false;
         }
     }
-    r = disk_capacity(id, blocks, block_size);
+}
+
+/* Waits until the disk is ready, then reads its size. False = *err is set. */
+static bool open_disk(uint8_t id, uint32_t *blocks, uint32_t *block_size, const char **err) {
+    if (!when_ready(disk_test_ready, id, err)) return false;
+    disk_result_t r = disk_capacity(id, blocks, block_size);
     if (r.err != DISK_OK) *err = disk_error(&r);
     return r.err == DISK_OK;
 }
@@ -266,3 +271,24 @@ const char *zip_read_run(uint32_t block, bool force) {
     wanted_block = block;
     return session(force, show_block, false);
 }
+
+/* ---- eject ---- */
+
+static const char *eject_disk(uint8_t id, const uint8_t *inquiry) {
+    (void)inquiry;
+    const char *err;
+    if (!when_ready(disk_eject, id, &err)) return err;
+    uint64_t start = hal_time_us();
+    do { /* gone once the drive says so */
+        disk_result_t r = disk_test_ready(id);
+        if (r.err == DISK_LINK) return disk_error(&r);
+        if (sense_is(&r, 2, 0x3A)) {
+            out_printf("Disk: ejected\n");
+            return NULL;
+        }
+        if (pause_cancelled()) return "cancelled";
+    } while (hal_time_us() - start < EJECT_US);
+    return "the drive accepted the eject, but the disk is still in";
+}
+
+const char *zip_eject_run(bool force) { return session(force, eject_disk, false); }

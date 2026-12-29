@@ -63,3 +63,8 @@ disk_result_t disk_read_block(uint8_t id, uint32_t block, uint8_t buf[DISK_BLOCK
                              (uint8_t)(block >> 8), (uint8_t)block, 0, 0, 1, 0};
     return command(id, cdb, sizeof cdb, buf, DISK_BLOCK);
 }
+
+disk_result_t disk_eject(uint8_t id) {
+    static const uint8_t CDB[6] = {0x1B, 0, 0, 0, 0x02, 0}; /* START STOP UNIT: stop, eject */
+    return command(id, CDB, sizeof CDB, NULL, 0);
+}

@@ -14,4 +14,7 @@ const char *zip_run(bool force);
 const char *zip_disk_run(bool force);
 const char *zip_read_run(uint32_t block, bool force);
 
+/* 'eject': ejects the disk and checks that it is gone. */
+const char *zip_eject_run(bool force);
+
 #endif

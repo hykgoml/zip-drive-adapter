@@ -57,7 +57,7 @@ DB25 pins 18–25 are GND.
 - **For v0.7 (silkscreen only):** resistor labels sit to the right of their part, inside the next one's outline; R16–R19 have no visible labels.
 - **Bring-up firmware: done.** It is in `firmware/` (PR #1).
   - It is a USB serial console for testing the board.
-  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `zip [force]` (find the Zip and read its ID), `disk [force]`, `read <block> [force]`, `help [scan]`.
+  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `zip [force]` (find the Zip and read its ID), `disk [force]`, `read <block> [force]`, `eject [force]`, `help [scan]`.
   - Source is portable C behind `gpio_hal.h` and `io.h`. The host tests (`firmware/test/`, ctest with ASan/UBSan; use `ctest -j8`) run it against a fake board, a fake serial port and a simulated Zip (`fake_zip`). The RP2350 build uses Pico SDK 2.3.1 with CMake and Ninja.
   - Bus safety:
     - Buffers stay off at power-up.
@@ -74,7 +74,7 @@ DB25 pins 18–25 are GND.
   - Spec: `docs/superpowers/specs/2026-12-28-zip-inquiry-design.md`. Hardware steps: `firmware/BRINGUP.md`, "Zip drive check".
   - With a drive attached, don't use `walk`, `pattern`, `scan`, `dir out` or `ctrl`.
 - **`disk` and `read` commands (firmware 0.3, branch `disk-read`, on top of `zip-inquiry`):** disk size and one-block dump, read-only. Works on the real drive (2026-12-28) with a Mac-formatted Zip 100 disk: 196,608 blocks, repeat reads identical. `disk` with no disk inserted is not checked on hardware yet.
-  - `disk.c` (SCSI commands over `ppa`, reusable in the bridge); the commands are in `zip.c`. `fake_zip` flags any command outside the read-only set.
+  - `disk.c` (SCSI commands over `ppa`, reusable in the bridge); the commands are in `zip.c`. `fake_zip` flags any command outside the read-only set plus eject. The drive's eject button is broken, so `eject` (firmware 0.4) is how the disk comes out.
   - Spec: `docs/superpowers/specs/2026-12-28-disk-read-design.md`. Hardware steps: `firmware/BRINGUP.md`, "Disk check".
 - **Next:** USB MSC (read-only first).
 

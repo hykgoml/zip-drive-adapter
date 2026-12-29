@@ -244,7 +244,7 @@ static void test_refused_after_fault(void) {
 static void test_help_and_version(void) {
     setup();
     CHECK_CONTAINS(run("help"), "  zip [force]");
-    CHECK_CONTAINS(run("info"), "zipbridge bring-up 0.3,");
+    CHECK_CONTAINS(run("info"), "zipbridge bring-up 0.4,");
 }
 
 /* ---- disk and read ---- */
@@ -406,6 +406,52 @@ static void test_key_cancels_mid_read_then_works(void) {
     check_released();
 }
 
+static void test_eject(void) {
+    setup();
+    CHECK(strcmp(run("eject"), "Disk: ejected\nok\n") == 0);
+    CHECK(fake_zip.no_disk && fake_zip_ejects() >= 1);
+    check_released();
+    CHECK_CONTAINS(run("disk"), "error: no disk in the drive\n");
+}
+
+static void test_eject_without_a_disk(void) {
+    setup();
+    fake_zip.no_disk = true;
+    CHECK_CONTAINS(run("eject"), "error: no disk in the drive\n");
+    check_released();
+}
+
+static void test_eject_jammed(void) {
+    setup();
+    fake_zip.jammed = true;
+    CHECK_CONTAINS(run("eject"), "error: the drive accepted the eject, but the disk is still in\n");
+    check_released();
+}
+
+static void test_eject_cancelled(void) {
+    setup();
+    fake_zip.spun_up_at = UINT64_MAX;
+    key_at = fake_now() + 1000000;
+    fake_on_op = key_later;
+    CHECK_CONTAINS(run("eject"), "error: cancelled\n");
+    CHECK(!fake_zip.no_disk);
+    check_released();
+}
+
+static void test_eject_arguments(void) {
+    setup();
+    CHECK_CONTAINS(run("eject now"), "error: the only argument is 'force'");
+    CHECK(fake_zip_selects() == 0);
+}
+
+static void test_only_eject_ejects(void) {
+    setup();
+    run("zip");
+    run("disk");
+    run("read 0");
+    CHECK(fake_zip_ejects() == 0 && !fake_zip.no_disk);
+}
+
 static void test_drive_stops_answering_selection(void) {
     setup();
     fake_zip.deaf_after = 1; /* INQUIRY only */
@@ -474,6 +520,12 @@ int main(void) {
     RUN(test_other_block_size);
     RUN(test_read_stops_mid_block_then_works);
     RUN(test_key_cancels_mid_read_then_works);
+    RUN(test_eject);
+    RUN(test_eject_without_a_disk);
+    RUN(test_eject_jammed);
+    RUN(test_eject_cancelled);
+    RUN(test_eject_arguments);
+    RUN(test_only_eject_ejects);
     RUN(test_drive_stops_answering_selection);
     RUN(test_disk_and_read_without_a_drive);
     RUN(test_disk_and_read_arguments);

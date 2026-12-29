@@ -10,7 +10,9 @@ Two read-only console commands on top of the working `zip` command ([spec](2026-
 
 Out of scope: writing, formatting, ejecting, starting or stopping the motor, reading several blocks at once, speed, USB mass storage.
 
-**Read-only guarantee:** the firmware sends only TEST UNIT READY (00), REQUEST SENSE (03), INQUIRY (12), READ CAPACITY (25) and READ(10) (28). The simulated drive records an error for any other command.
+**Added later (firmware 0.4):** `eject [force]`, at the user's request because the drive's button is broken. It sends START STOP UNIT (`1B 00 00 00 02 00`), retrying while the disk is not ready, then polls for up to 5 s until the drive reports no medium.
+
+**Read-only guarantee:** apart from that, the firmware sends only TEST UNIT READY (00), REQUEST SENSE (03), INQUIRY (12), READ CAPACITY (25) and READ(10) (28). The simulated drive records an error for any other command.
 
 ## Commands
 

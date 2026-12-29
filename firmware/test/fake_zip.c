@@ -33,7 +33,7 @@ static size_t reply_len;
 static uint8_t scsi_status;
 static uint8_t sense[3];      /* waiting for REQUEST SENSE */
 static bool attention;        /* unit attention: just reset */
-static int reads;
+static int reads, ejects;
 static const char *last_error;
 
 static void error(const char *why) {
@@ -189,8 +189,13 @@ static void execute(void) {
             delay = fake_zip.read_delay_us;
         }
         break;
+    case 0x1B: /* START STOP UNIT: only stop + eject is allowed */
+        ejects++;
+        if (memcmp(c, "\x1B\0\0\0\x02\0", 6) != 0) error("START STOP UNIT other than eject");
+        if (!not_ready() && !fake_zip.jammed) fake_zip.no_disk = true;
+        break;
     default:
-        error("command outside the read-only set");
+        error("command outside the allowed set");
         fail(5, 0x20, 0);
     }
     enter(reply_len > 0 ? ZIP_DATA : ZIP_STATUS);
@@ -351,7 +356,7 @@ void fake_zip_attach(fake_zip_kind_t k) {
     fake_zip.read_len = 512;
     memset(sense, 0, sizeof sense);
     attention = false;
-    reads = 0;
+    reads = ejects = 0;
     fake_zip.reply[1] = 0x80; /* removable */
     fake_zip.reply[4] = 31;
     memcpy(fake_zip.reply + 8, ID, 28);
@@ -374,6 +379,7 @@ const char *fake_zip_last_error(void) { return last_error; }
 bool fake_zip_connected(void) { return kind == ZIP_PPA ? connected : imm_selected; }
 bool fake_zip_selected(void) { return st.phase != ZIP_FREE; }
 int fake_zip_resets(void) { return resets; }
+int fake_zip_ejects(void) { return ejects; }
 int fake_zip_reads(void) { return reads; }
 int fake_zip_selects(void) { return selects; }
 const uint8_t *fake_zip_cdb(void) { return done_cdb; }

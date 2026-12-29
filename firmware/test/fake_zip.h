@@ -33,6 +33,7 @@ typedef struct {
 
     /* The disk. */
     bool no_disk;
+    bool jammed;               /* accepts an eject but keeps the disk */
     uint32_t blocks;           /* default 196608 */
     uint32_t block_size;       /* reported by READ CAPACITY (default 512) */
     uint64_t spun_up_at;       /* until then: 2/04/01 */
@@ -59,6 +60,7 @@ bool fake_zip_selected(void);         /* a command is unfinished: the SCSI bus i
 int fake_zip_resets(void);
 int fake_zip_selects(void);           /* selections of any ID */
 const uint8_t *fake_zip_cdb(void);    /* last complete command */
+int fake_zip_ejects(void);            /* eject commands so far */
 int fake_zip_reads(void);             /* READ commands so far */
 uint8_t fake_zip_disk_byte(uint32_t block, int i); /* the disk's contents */
 
