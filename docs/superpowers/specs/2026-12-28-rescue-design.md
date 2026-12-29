@@ -1,6 +1,6 @@
 # Rescue mode: image a failing Zip disk as gently as possible
 
-Date: 2026-12-28. Status: design approved in conversation; step 1 done on branch rescue and working on the real drive.
+Date: 2026-12-28. Status: design approved in conversation; steps 1 (branch rescue) and 2 (branch imaging) done and working on the real drive.
 
 ## Purpose
 
@@ -54,6 +54,10 @@ Steps, each with its own tests, code review and hardware check:
 - Exit status: 0 complete, 1 incomplete, 2 could not start.
 
 Tests: the board side in `test_rescue`; the program against `sim_board`, which is the real firmware code and the simulated drive behind a pseudo-terminal.
+
+Result, 2026-12-28, firmware 0.7, Z100P2 J.03: pass with a healthy disk. Two complete copies (196,608 blocks, 1,198 s each, 84 KB/s) are identical, block 0 matches `read 0`, and the settings and spare counts are unchanged. Interrupting and resuming was tested on another disk.
+
+That other disk has a bad spot in blocks 69504 to 69567: the drive answers 4/E1/00 (hardware error, code specific to Iomega, meaning unknown) with a click, twice in the same place. Block 69504 alone reads fine. The drive then copied the healthy disk without an error, so the fault is in the disk. **So key 4 can mean a bad spot, not only a broken drive.** Its defect list is about 1,900 bytes long; the healthy disk's is 176. It is a good test disk for step 3.
 
 Hardware check: image a healthy disk twice; both files must be identical, block 0 must match `read 0`, and `features` must be unchanged. Note the speed.
 

@@ -254,6 +254,10 @@ If it says `could not confirm the original settings` or `already on`, or if USB 
 
 ## Disk copy check (`tools/zipimage.py`)
 
+Result, 2026-12-28, firmware 0.7, Z100P2 J.03: pass with a healthy disk. Two complete copies (196,608 blocks, 1,198 s each, 84 KB/s) are identical, block 0 matches `read 0`, and the settings and spare counts are unchanged. Interrupting and resuming was tested on another disk.
+
+That other disk has a bad spot in blocks 69504 to 69567: the drive answers 4/E1/00 (hardware error, code specific to Iomega, meaning unknown) with a click, twice in the same place. Block 69504 alone reads fine. The drive then copied the healthy disk without an error, so the fault is in the disk. **So key 4 can mean a bad spot, not only a broken drive.** Its defect list is about 1,900 bytes long; the healthy disk's is 176. It is a good test disk for step 3.
+
 Needs firmware 0.7 and a healthy, expendable disk. Close any serial terminal first; only one program can use the port.
 
 1. `features` and `read 0` on the console. Keep the output.
