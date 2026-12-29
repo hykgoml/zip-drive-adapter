@@ -231,6 +231,93 @@ static void test_status_before_the_command(void) {
     check_next_command_works();
 }
 
+/* The driver itself refuses anything outside its list, before touching the port. */
+static void test_other_commands_are_refused(void) {
+    static const struct { uint8_t cdb[12]; uint8_t len; } BAD[] = {
+        {{0x0A, 0, 0, 0, 1, 0}, 6},                    /* WRITE(6) */
+        {{0x2A, 0, 0, 0, 0, 0, 0, 0, 1, 0}, 10},       /* WRITE(10) */
+        {{0x2E, 0, 0, 0, 0, 0, 0, 0, 1, 0}, 10},       /* WRITE AND VERIFY */
+        {{0xAA, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0}, 12}, /* WRITE(12) */
+        {{0x3F, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 10},       /* WRITE LONG */
+        {{0x41, 0, 0, 0, 0, 0, 0, 0, 1, 0}, 10},       /* WRITE SAME */
+        {{0x04, 0, 0, 0, 0, 0}, 6},                    /* FORMAT UNIT */
+        {{0x07, 0, 0, 0, 0, 0}, 6},                    /* REASSIGN BLOCKS */
+        {{0x3B, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 10},       /* WRITE BUFFER */
+        {{0x1D, 0, 0, 0, 0, 0}, 6},                    /* SEND DIAGNOSTIC */
+        {{0x2F, 0, 0, 0, 0, 0, 0, 0, 1, 0}, 10},       /* VERIFY */
+        {{0x15, 0x10, 0, 0, 0x14, 0}, 6},              /* MODE SELECT without data */
+        {{0x55, 0x10, 0, 0, 0, 0, 0, 0, 0x14, 0}, 10}, /* MODE SELECT(10) */
+        {{0x0C, 0, 0, 0, 0, 0}, 6},
+        {{0x0D, 0, 0, 0, 0, 0}, 6},
+        {{0x06, 0, 0x03, 0, 0x3F, 0}, 6},              /* unknown Iomega page */
+        {{0x06, 1, 0x02, 0, 0x3F, 0}, 6},
+        {{0x1B, 0, 0, 0, 0x01, 0}, 6},                 /* start motor */
+        {{0x1B, 0, 0, 0, 0x03, 0}, 6},                 /* load */
+        {{0x3C, 0x02, 0, 0, 0, 0, 0, 0, 4, 0}, 10},    /* READ BUFFER other than the descriptor */
+        {{0x28, 0, 0, 0, 0, 0}, 6},                    /* wrong lengths */
+        {{0x12, 0, 0, 0, 36, 0, 0, 0, 0, 0}, 10},
+        {{0x12}, 0},
+    };
+    for (size_t i = 0; i < sizeof BAD / sizeof BAD[0]; i++) {
+        setup();
+        fake_log_clear();
+        CHECK(ppa_command(6, BAD[i].cdb, BAD[i].len, 1000, buf, sizeof buf, &got, &scsi) == PPA_REFUSED);
+        CHECK(got == 0 && fake_log_len == 0);
+    }
+}
+
+static const uint8_t SELECT[6] = {0x15, 0x10, 0, 0, 20, 0};
+static const uint8_t SETTINGS[20] = {0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 2, 0, 0x01, 0x06, 0x88, 0x03};
+
+static ppa_err_t mode_select(void) {
+    scsi = 0xFF;
+    return ppa_command_out(6, SELECT, 6, 1000, SETTINGS, 20, &scsi);
+}
+
+static void test_sending_data(void) {
+    setup();
+    CHECK(mode_select() == PPA_OK && scsi == 0);
+    CHECK(fake_zip_mode_selects() == 1 && memcmp(fake_zip_mode(), SETTINGS + 12, 8) == 0);
+    check_released();
+    check_next_command_works();
+    CHECK(fake_zip_resets() == 0);
+}
+
+static void test_other_data_commands_are_refused(void) {
+    static const uint8_t WRITE[10] = {0x2A, 0, 0, 0, 0, 0, 0, 0, 1, 0};
+    setup();
+    fake_log_clear();
+    CHECK(ppa_command_out(6, WRITE, 10, 1000, SETTINGS, 20, &scsi) == PPA_REFUSED);
+    CHECK(ppa_command_out(6, INQUIRY, 6, 1000, SETTINGS, 20, &scsi) == PPA_REFUSED);
+    for (int i = 0; i < 6; i++) {
+        uint8_t c[6];
+        memcpy(c, SELECT, 6);
+        c[i] ^= 1; /* includes SP, "save the settings" */
+        CHECK(ppa_command_out(6, c, 6, 1000, SETTINGS, 20, &scsi) == PPA_REFUSED);
+    }
+    CHECK(ppa_command_out(6, SELECT, 5, 1000, SETTINGS, 20, &scsi) == PPA_REFUSED);
+    CHECK(ppa_command_out(6, SELECT, 6, 1000, SETTINGS, 19, &scsi) == PPA_REFUSED);
+    CHECK(fake_log_len == 0);
+}
+
+static void test_sending_stops(void) {
+    for (int k = 0; k < 20; k += 19) {
+        for (int wrong = 0; wrong < 2; wrong++) {
+            setup();
+            fake_zip.stop = true;
+            fake_zip.stop_phase = ZIP_DATA_OUT;
+            fake_zip.stop_after = k;
+            fake_zip.wrong_phase = wrong != 0;
+            fake_zip.wrong_bits = 0xD0;
+            CHECK(mode_select() == (wrong ? PPA_BAD_PHASE : PPA_TIMEOUT));
+            CHECK(strcmp(ppa_last_step(), "data") == 0);
+            CHECK(fake_zip_mode_selects() == 0 && fake_zip_resets() == 1);
+            check_released();
+            check_next_command_works();
+        }
+    }
+}
+
 static ppa_err_t slow_read(uint32_t timeout_ms) {
     static const uint8_t READ[10] = {0x28, 0, 0, 0, 0, 5, 0, 0, 1, 0};
     static uint8_t block[512];
@@ -350,6 +437,10 @@ int main(int argc, char **argv) {
     PART(test_too_much_data);
     PART(test_drive_ends_the_command_early);
     PART(test_early_good_is_an_error);
+    PART(test_other_commands_are_refused);
+    PART(test_sending_data);
+    PART(test_other_data_commands_are_refused);
+    PART(test_sending_stops);
     PART(test_status_before_the_command);
     PART(test_reply_within_a_longer_limit);
     PART(test_limit_is_measured_by_the_clock);

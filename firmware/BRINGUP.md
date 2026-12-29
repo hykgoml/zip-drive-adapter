@@ -171,7 +171,7 @@ Result, 2026-12-28, firmware 0.2, Z100P2 plugged directly into J1: pass, 6 of 6 
 
 `zip` finds the drive and reads its ID. It never touches a disk, and no disk is needed.
 
-**With the drive attached, use only `zip`, `disk`, `read`, `eject`, `features`, `info`, `status` and `leds`.** `walk`, `pattern`, `scan`, `dir out` and `ctrl` toggle the lines without following the drive's protocol.
+**With the drive attached, use only `zip`, `disk`, `read`, `eject`, `features`, `rescue`, `info`, `status` and `leds`.** `walk`, `pattern`, `scan`, `dir out` and `ctrl` toggle the lines without following the drive's protocol.
 
 1. Remove all jumpers and unplug the breakout. With nothing attached, `zip` says `error: no drive answered; ... (status 0x78)`.
 2. Unplug USB and the drive's power. Plug J1 into the drive's port marked "zip" (the one with pins) and support the board. If the hex posts stop it seating, remove J1's.
@@ -222,6 +222,16 @@ Result, 2026-12-28, firmware 0.5, Z100P2 J.03: pass, 12 runs. Answers are in the
 3. Run `disk` and `read 0` again; both must still work.
 
 `not supported` and `no such page` are normal answers. If the command stops with an error, note the whole output.
+
+## Rescue settings check (`rescue check`)
+
+`rescue check` turns off the drive's replacing of weak blocks, sets 3 read retries, reads block 0, then resets the drive and makes sure that the original settings are back. Nothing is saved in the drive and nothing is written to the disk.
+
+1. Use a Zip 100 disk whose contents don't matter. Run `features`.
+2. Run `rescue check` three times. Expect `original settings are back` (or `original settings sent back`) each time.
+3. Run `features` again: the error recovery settings must be `C8 16` again and the spare counts unchanged. Then `read 0`.
+
+If it says `could not confirm the original settings`, turn the drive's power off and on.
 
 ## Reading scan output
 

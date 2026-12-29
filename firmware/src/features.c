@@ -6,6 +6,7 @@
 #include "console.h"
 #include "disk.h"
 #include "leds.h"
+#include "mode_page.h"
 #include "zip_session.h"
 
 /* Layouts of the Iomega pages: philpem.me.uk "Iomega Zip and Jaz drive notes".
@@ -36,30 +37,8 @@ static void show_disk_status(const uint8_t *d, size_t n) {
     else out_printf("  protection: none\n");
 }
 
-/* Steps through the pages of a MODE SENSE(6) reply. Start with *pos = 0. Returns
- * the next page that is completely there, or NULL. */
-static const uint8_t *next_page(const uint8_t *d, size_t n, size_t *pos) {
-    if (n < 4) return NULL;
-    size_t end = (size_t)d[0] + 1u; /* the reply's own length */
-    if (end > n) end = n;
-    if (*pos == 0) *pos = 4u + d[3]; /* header and block descriptors */
-    if (*pos + 2u > end || (d[*pos] & 0x40u)) return NULL; /* subpages: not expected */
-    const uint8_t *page = d + *pos;
-    if (*pos + 2u + page[1] > end) return NULL;
-    *pos += 2u + page[1];
-    return page;
-}
-
-static const uint8_t *find_page(const uint8_t *d, size_t n, uint8_t code, size_t min_len) {
-    size_t pos = 0;
-    const uint8_t *p;
-    while ((p = next_page(d, n, &pos)) != NULL)
-        if ((p[0] & 0x3Fu) == code) return p[1] >= min_len ? p : NULL;
-    return NULL;
-}
-
 static void show_error_page(const uint8_t *d, size_t n) {
-    const uint8_t *p = find_page(d, n, 0x01, 2);
+    const uint8_t *p = mode_page_find(d, n, 0x01, 2);
     if (!p) return;
     out_printf("  replace weak blocks when reading (ARRE): %s\n", on_off(p[2] & 0x40u));
     out_printf("  return bad data anyway (TB): %s\n", on_off(p[2] & 0x20u));
@@ -67,7 +46,7 @@ static void show_error_page(const uint8_t *d, size_t n) {
 }
 
 static void show_error_page_changeable(const uint8_t *d, size_t n) {
-    const uint8_t *p = find_page(d, n, 0x01, 2);
+    const uint8_t *p = mode_page_find(d, n, 0x01, 2);
     if (!p) return;
     out_printf("  replace weak blocks when reading (ARRE): %s\n", can_change(p[2] & 0x40u));
     out_printf("  return bad data anyway (TB): %s\n", can_change(p[2] & 0x20u));
@@ -75,7 +54,7 @@ static void show_error_page_changeable(const uint8_t *d, size_t n) {
 }
 
 static void show_iomega_page(const uint8_t *d, size_t n) {
-    const uint8_t *p = find_page(d, n, 0x2F, 4);
+    const uint8_t *p = mode_page_find(d, n, 0x2F, 4);
     if (!p) return;
     out_printf("  flags: %02X\n", p[2]);
     out_printf("  maximum read retries: %u\n", p[5] & 0x0Fu);
@@ -86,7 +65,7 @@ static void show_iomega_page(const uint8_t *d, size_t n) {
 }
 
 static void show_iomega_page_changeable(const uint8_t *d, size_t n) {
-    const uint8_t *p = find_page(d, n, 0x2F, 4);
+    const uint8_t *p = mode_page_find(d, n, 0x2F, 4);
     if (!p) return;
     out_printf("  flags that can be changed: %02X\n", p[2]);
     out_printf("  maximum read retries: %s\n", can_change(p[5] & 0x0Fu));
@@ -96,10 +75,10 @@ static void show_iomega_page_changeable(const uint8_t *d, size_t n) {
 
 static void show_page_list(const uint8_t *d, size_t n) {
     size_t pos = 0;
-    const uint8_t *p = next_page(d, n, &pos);
+    const uint8_t *p = mode_page_next(d, n, &pos);
     if (!p) return;
     out_printf("  pages:");
-    for (; p; p = next_page(d, n, &pos)) out_printf(" %02X", p[0] & 0x3Fu);
+    for (; p; p = mode_page_next(d, n, &pos)) out_printf(" %02X", p[0] & 0x3Fu);
     out_printf("\n");
 }
 

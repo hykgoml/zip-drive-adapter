@@ -19,6 +19,7 @@ typedef enum {
     PPA_BAD_PHASE,
     PPA_OVERRUN,   /* more data than the buffer holds */
     PPA_CANCELLED,
+    PPA_REFUSED,   /* not on the driver's list of allowed commands; nothing was sent */
     PPA_FAULT,     /* the bus layer faulted; see bus_fault_reason */
 } ppa_err_t;
 
@@ -32,6 +33,11 @@ ppa_err_t ppa_probe(void); /* is a PPA chip there? If so, also resets the drive 
  * selection the drive is reset, so the next command starts clean. */
 ppa_err_t ppa_command(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint32_t timeout_ms, uint8_t *in,
                       size_t cap, size_t *got, uint8_t *scsi_status);
+
+/* The same for a command that sends data to the drive. Only the MODE SELECT form
+ * of the rescue spec is allowed. */
+ppa_err_t ppa_command_out(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint32_t timeout_ms,
+                          const uint8_t *out, size_t out_len, uint8_t *scsi_status);
 
 /* Where the last call stopped, and the last status register seen there. */
 const char *ppa_last_step(void);

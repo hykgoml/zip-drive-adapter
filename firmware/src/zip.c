@@ -77,6 +77,7 @@ static const char *link_error(ppa_err_t err) {
     case PPA_CANCELLED: return "cancelled";
     case PPA_FAULT: return NULL; /* the console reports the fault */
     case PPA_NO_TARGET: return stopped_at("no answer");
+    case PPA_REFUSED: return "the driver refused to send this command";
     case PPA_TIMEOUT: return stopped_at("timeout");
     case PPA_OVERRUN: return stopped_at("too much data");
     default: return stopped_at("unexpected phase");
@@ -164,6 +165,7 @@ const char *zip_disk_error(const disk_result_t *r) {
     if (r->err == DISK_LINK) return link_error(r->link);
     if (r->err == DISK_STATUS) return status_error(r->scsi_status);
     if (r->err == DISK_SHORT) return short_reply(r->got, r->want);
+    if (r->err == DISK_ODD) return "unexpected reply from the drive";
     if (sense_is(r, 2, 0x3A)) return "no disk in the drive";
     if (spinning_up(r)) return "the disk is still spinning up; try again";
     const char *text = r->key < sizeof KEY / sizeof KEY[0] ? KEY[r->key] : NULL;

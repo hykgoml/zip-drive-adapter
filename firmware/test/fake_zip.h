@@ -14,7 +14,7 @@
  * fake_zip_on_op from its own. */
 
 typedef enum { ZIP_PPA, ZIP_IMM } fake_zip_kind_t;
-typedef enum { ZIP_FREE, ZIP_COMMAND, ZIP_DATA, ZIP_STATUS, ZIP_MESSAGE } fake_zip_phase_t;
+typedef enum { ZIP_FREE, ZIP_COMMAND, ZIP_DATA, ZIP_STATUS, ZIP_MESSAGE, ZIP_DATA_OUT } fake_zip_phase_t;
 
 /* The answer to one extra query, matched on its whole CDB. */
 typedef struct {
@@ -58,6 +58,10 @@ typedef struct {
     uint8_t sense_status;      /* its SCSI status */
     unsigned read_delay_us;    /* before the first data byte of a READ */
     int corrupt_read;          /* flip a bit in byte 300 of the nth READ (1 = first) */
+    bool mode_refused;         /* MODE SELECT fails with 5/26 */
+    bool mode_ignored;         /* MODE SELECT says GOOD but changes nothing */
+    bool reset_keeps_mode;     /* a reset does not restore the settings */
+    bool mode_short;           /* MODE SENSE leaves out the end of the page */
     fake_query_t *queries;     /* allowed besides the built-in commands (default none) */
     int n_queries;
     size_t read_len;           /* bytes a READ returns (default 512) */
@@ -76,6 +80,8 @@ bool fake_zip_selected(void);         /* a command is unfinished: the SCSI bus i
 int fake_zip_resets(void);
 int fake_zip_selects(void);           /* selections of any ID */
 const uint8_t *fake_zip_cdb(void);    /* last complete command */
+const uint8_t *fake_zip_mode(void);   /* mode page 01, 8 bytes, as set now */
+int fake_zip_mode_selects(void);      /* accepted for checking */
 int fake_zip_ejects(void);            /* eject commands so far */
 int fake_zip_reads(void);             /* READ commands so far */
 uint8_t fake_zip_disk_byte(uint32_t block, int i); /* the disk's contents */

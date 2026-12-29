@@ -12,6 +12,9 @@ typedef struct {
     int count;         /* bytes moved in this phase */
     uint64_t ready_at;
     uint8_t cdb[10];
+    uint8_t mode[8];   /* page 01, current */
+    uint8_t out[20];   /* data being received */
+    int mode_selects;
     uint8_t latch;     /* data at the last selection strobe */
     int errors;
 } state_t;
@@ -92,10 +95,13 @@ static uint8_t byte_to_send(void) {
     return 0; /* COMMAND COMPLETE */
 }
 
+static const uint8_t MODE_DEFAULT[8] = {0x01, 0x06, 0xC8, 0x16, 0, 0, 0, 0}; /* as on a real Z100P2 */
+
 static uint8_t phase_bits(void) {
     switch (st.phase) {
     case ZIP_COMMAND: return 0xE0;
     case ZIP_DATA: return 0xD0;
+    case ZIP_DATA_OUT: return 0xC0;
     case ZIP_STATUS:
     case ZIP_MESSAGE: return 0xF0;
     default: return 0;
@@ -194,10 +200,25 @@ static void execute(void) {
         if (memcmp(c, "\x1B\0\0\0\x02\0", 6) != 0) error("START STOP UNIT other than eject");
         if (!not_ready() && !fake_zip.jammed) fake_zip.no_disk = true;
         break;
+    case 0x15: /* MODE SELECT(6): only the rescue form */
+        if (memcmp(c, "\x15\x10\0\0\x14\0", 6) != 0) {
+            error("MODE SELECT other than the rescue form");
+            fail(5, 0x24, 0);
+            break;
+        }
+        enter(ZIP_DATA_OUT);
+        return;
     default: {
         fake_query_t *q = NULL;
         for (int i = 0; i < fake_zip.n_queries; i++)
             if (memcmp(fake_zip.queries[i].cdb, c, (size_t)cdb_len(c[0])) == 0) q = &fake_zip.queries[i];
+        if (!q && memcmp(c, "\x1A\0\x01\0\x40\0", 6) == 0) {
+            memcpy(reply, "\x13\0\0\x08\0\0\0\0\0\0\x02\0", 12);
+            memcpy(reply + 12, st.mode, 8);
+            reply[12] |= 0x80; /* PS: must not be sent back */
+            reply_len = fake_zip.mode_short ? 15 : 20;
+            break;
+        }
         if (!q) {
             error("command outside the allowed set");
             fail(5, 0x20, 0);
@@ -218,11 +239,30 @@ static void execute(void) {
     st.ready_at += delay;
 }
 
+static void mode_select(void) {
+    static const uint8_t HEAD[14] = {0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 2, 0, 0x01, 0x06}, MASK[6] = {0xEF, 0xFF};
+    st.mode_selects++;
+    if (memcmp(st.out, HEAD, 14) != 0) error("malformed MODE SELECT data");
+    for (int i = 0; i < 6; i++)
+        if ((st.out[14 + i] ^ st.mode[2 + i]) & ~MASK[i]) error("MODE SELECT changes a fixed setting");
+    if (fake_zip.mode_refused) fail(5, 0x26, 0);
+    else if (!fake_zip.mode_ignored) memcpy(st.mode + 2, st.out + 14, 6);
+}
+
 /* /AUTOFD pulse with /SELIN low: the board gives us a byte. */
 static void strobe_out(uint8_t d) {
     if (st.orphan) return;
     if (st.phase == ZIP_FREE) {
         st.latch = d;
+        return;
+    }
+    if (st.phase == ZIP_DATA_OUT && ready()) {
+        st.out[st.count++] = d;
+        st.ready_at = fake_now() + fake_zip.busy_us;
+        if (st.count == (int)sizeof st.out) {
+            mode_select();
+            enter(ZIP_STATUS);
+        }
         return;
     }
     if (st.phase != ZIP_COMMAND || !ready()) {
@@ -251,7 +291,7 @@ static void strobe_out(uint8_t d) {
 /* Second nibble taken: one byte done. */
 static void byte_taken(void) {
     if (st.orphan) return;
-    if (st.phase == ZIP_FREE || st.phase == ZIP_COMMAND || !ready()) {
+    if (st.phase == ZIP_FREE || st.phase == ZIP_COMMAND || st.phase == ZIP_DATA_OUT || !ready()) {
         error("byte read while the drive had none ready");
         return;
     }
@@ -306,6 +346,7 @@ static void ctrl_changed(uint8_t from, uint8_t to, uint8_t d) {
             enter(ZIP_FREE);
             st.orphan = false;
             attention = true;
+            if (!fake_zip.reset_keeps_mode) memcpy(st.mode, MODE_DEFAULT, 8);
         }
     }
     static const uint8_t CONN[4] = {0x4, 0x6, 0x4, 0xC}, DISC[5] = {0xC, 0xE, 0xC, 0x4, 0xC};
@@ -390,6 +431,7 @@ void fake_zip_attach(fake_zip_kind_t k) {
     memcpy(fake_zip.reply + 8, ID, 28);
     kind = k;
     memset(&st, 0, sizeof st);
+    memcpy(st.mode, MODE_DEFAULT, 8);
     connected = imm_selected = false;
     settled = 0;
     memset(hist, 0x4, sizeof hist);
@@ -407,6 +449,8 @@ const char *fake_zip_last_error(void) { return last_error; }
 bool fake_zip_connected(void) { return kind == ZIP_PPA ? connected : imm_selected; }
 bool fake_zip_selected(void) { return st.phase != ZIP_FREE; }
 int fake_zip_resets(void) { return resets; }
+const uint8_t *fake_zip_mode(void) { return st.mode; }
+int fake_zip_mode_selects(void) { return st.mode_selects; }
 int fake_zip_ejects(void) { return ejects; }
 int fake_zip_reads(void) { return reads; }
 int fake_zip_selects(void) { return selects; }

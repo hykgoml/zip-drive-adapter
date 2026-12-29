@@ -1,5 +1,7 @@
 #include "ppa.h"
 
+#include <string.h>
+
 #include "bus.h"
 #include "gpio_hal.h"
 #include "ppa_port.h"
@@ -10,6 +12,7 @@
 #define LOOPBACK   0x08u /* /ERROR: a connected chip makes it follow autofd */
 
 #define PHASE_DATA_IN 0xD0u /* drive has data to send */
+#define PHASE_DATA_OUT 0xC0u /* drive wants data */
 #define PHASE_STATUS  0xF0u /* drive has status to send */
 
 #define SCSI_STATUS_MASK 0x3Eu
@@ -140,13 +143,14 @@ static ppa_err_t wait_ready(uint32_t us, uint8_t *phase) {
     }
 }
 
-/* Everything between selection and disconnect. */
-static ppa_err_t transact(const uint8_t *cdb, size_t cdb_len, uint32_t timeout_us, uint8_t *in, size_t cap, size_t *got,
-                          uint8_t *scsi_status) {
+/* Everything between selection and disconnect. Either out or in is used. */
+static ppa_err_t transact(const uint8_t *cdb, size_t cdb_len, uint32_t timeout_us, const uint8_t *out,
+                          size_t out_len, uint8_t *in, size_t cap, size_t *got, uint8_t *scsi_status) {
     ppa_err_t err;
     uint8_t phase;
 
     bool cut_short = false;
+    size_t sent = 0;
     step = "command";
     ppa_port_ctrl(0xC);
     for (size_t i = 0; i < cdb_len; i++) {
@@ -161,18 +165,22 @@ static ppa_err_t transact(const uint8_t *cdb, size_t cdb_len, uint32_t timeout_u
     }
 
     for (;;) {
-        step = *got < cap ? "data" : "status";
+        step = *got < cap || sent < out_len ? "data" : "status";
         if ((err = wait_ready(timeout_us, &phase)) != PPA_OK) return err;
         if (phase == PHASE_STATUS) break;
         step = "data";
-        if (phase != PHASE_DATA_IN) return PPA_BAD_PHASE;
+        if (phase == PHASE_DATA_OUT && sent < out_len) {
+            byte_out(out[sent++]);
+            continue;
+        }
+        if (phase != PHASE_DATA_IN || out_len > 0) return PPA_BAD_PHASE;
         if (*got == cap) return PPA_OVERRUN;
         in[(*got)++] = byte_in();
     }
 
     step = "status";
     *scsi_status = byte_in();
-    if (cut_short && (*scsi_status & SCSI_STATUS_MASK) == 0) { /* GOOD for half a command? */
+    if ((cut_short || sent < out_len) && (*scsi_status & SCSI_STATUS_MASK) == 0) { /* GOOD for half a command? */
         step = "command";
         return PPA_BAD_PHASE;
     }
@@ -181,9 +189,39 @@ static ppa_err_t transact(const uint8_t *cdb, size_t cdb_len, uint32_t timeout_u
     return err == PPA_TIMEOUT ? PPA_OK : err;
 }
 
-ppa_err_t ppa_command(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint32_t timeout_ms, uint8_t *in,
-                      size_t cap, size_t *got, uint8_t *scsi_status) {
-    *got = 0;
+/* The commands this driver is willing to send. Everything else is refused, above
+ * all writes and formats: add to this list only what can't harm a disk or drive. */
+static bool allowed(const uint8_t *c, size_t len) {
+    if (len == 0 || len != ((c[0] >> 5) == 0 ? 6u : 10u)) return false;
+    switch (c[0]) {
+    case 0x00: /* TEST UNIT READY */
+    case 0x03: /* REQUEST SENSE */
+    case 0x12: /* INQUIRY */
+    case 0x1A: /* MODE SENSE(6) */
+    case 0x25: /* READ CAPACITY */
+    case 0x28: /* READ(10) */
+    case 0x37: /* READ DEFECT DATA(10) */
+    case 0x3E: /* READ LONG */
+    case 0x4D: /* LOG SENSE */
+        return true;
+    case 0x06: /* Iomega status pages */
+        return c[1] == 0 && (c[2] == 1 || c[2] == 2);
+    case 0x1B: /* START STOP UNIT: eject only */
+        return c[1] == 0 && c[2] == 0 && c[3] == 0 && c[4] == 0x02 && c[5] == 0;
+    case 0x3C: /* READ BUFFER: descriptor only */
+        return c[1] == 0x03;
+    default:
+        return false;
+    }
+}
+
+static bool allowed_out(const uint8_t *c, size_t len, size_t out_len) {
+    static const uint8_t SELECT[6] = {0x15, 0x10, 0, 0, 20, 0}; /* MODE SELECT(6), not saved */
+    return len == sizeof SELECT && out_len == 20 && memcmp(c, SELECT, sizeof SELECT) == 0;
+}
+
+static ppa_err_t run(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint32_t timeout_ms, const uint8_t *out,
+                     size_t out_len, uint8_t *in, size_t cap, size_t *got, uint8_t *scsi_status) {
     step = "select";
     if (bus_faulted()) return PPA_FAULT;
     if (cancelled()) return PPA_CANCELLED;
@@ -193,8 +231,23 @@ ppa_err_t ppa_command(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint32_t t
         disconnect();
         return bus_faulted() ? PPA_FAULT : PPA_NO_TARGET;
     }
-    ppa_err_t err = cancelled() ? PPA_CANCELLED : transact(cdb, cdb_len, timeout_ms * 1000u, in, cap, got, scsi_status);
+    ppa_err_t err = cancelled() ? PPA_CANCELLED
+                                : transact(cdb, cdb_len, timeout_ms * 1000u, out, out_len, in, cap, got, scsi_status);
     if (err == PPA_OK) disconnect();
     else recover();
     return bus_faulted() ? PPA_FAULT : err;
+}
+
+ppa_err_t ppa_command(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint32_t timeout_ms, uint8_t *in,
+                      size_t cap, size_t *got, uint8_t *scsi_status) {
+    *got = 0;
+    if (!allowed(cdb, cdb_len)) return PPA_REFUSED;
+    return run(id, cdb, cdb_len, timeout_ms, NULL, 0, in, cap, got, scsi_status);
+}
+
+ppa_err_t ppa_command_out(uint8_t id, const uint8_t *cdb, size_t cdb_len, uint32_t timeout_ms,
+                          const uint8_t *out, size_t out_len, uint8_t *scsi_status) {
+    size_t got = 0;
+    if (!allowed_out(cdb, cdb_len, out_len)) return PPA_REFUSED;
+    return run(id, cdb, cdb_len, timeout_ms, out, out_len, NULL, 0, &got, scsi_status);
 }

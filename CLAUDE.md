@@ -57,7 +57,7 @@ DB25 pins 18–25 are GND.
 - **For v0.7 (silkscreen only):** resistor labels sit to the right of their part, inside the next one's outline; R16–R19 have no visible labels.
 - **Bring-up firmware: done.** It is in `firmware/` (PR #1).
   - It is a USB serial console for testing the board.
-  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `zip [force]` (find the Zip and read its ID), `disk [force]`, `read <block> [force]`, `eject [force]`, `features [force]`, `help [scan]`.
+  - Commands: `info`, `status`, `ctrl`, `data`, `oe`, `dir`, `leds`, `walk [ms] [force]`, `pattern [force]`, `scan` (DB25 loopback mapper), `zip [force]` (find the Zip and read its ID), `disk [force]`, `read <block> [force]`, `eject [force]`, `features [force]`, `rescue check [force]`, `help [scan]`.
   - Source is portable C behind `gpio_hal.h` and `io.h`. The host tests (`firmware/test/`, ctest with ASan/UBSan; use `ctest -j8`) run it against a fake board, a fake serial port and a simulated Zip (`fake_zip`). The RP2350 build uses Pico SDK 2.3.1 with CMake and Ninja.
   - Bus safety:
     - Buffers stay off at power-up.
@@ -80,7 +80,10 @@ DB25 pins 18–25 are GND.
   - `features.c`; `zip_session.h` is what the drive commands share. Spec with research, sources and results: `docs/superpowers/specs/2026-12-28-features-design.md`.
   - Zip drives replace weak blocks with spares **even while reading**, so read failing disks as little as possible.
   - Never send unknown opcodes to the drive: one could format the disk or damage the drive's firmware.
-- **Next:** a rescue mode (session-only MODE SELECT: ARRE off, chosen retries, TB; READ LONG data), or USB MSC (read-only first).
+- **Rescue mode, step 1 (firmware 0.6, branch `rescue`, on top of `features`):** `rescue check` changes the read settings for the session (ARRE off, 3 retries), checks them and restores the originals. Passing against the simulated Zip; **not yet tried on the real drive**.
+  - `ppa.c` has a list of allowed commands (`allowed`, `allowed_out`) and refuses all others. Never add a write or format there for rescue work.
+  - Spec with all four steps: `docs/superpowers/specs/2026-12-28-rescue-design.md`.
+- **Next:** rescue step 2 (imaging a healthy disk to the Mac), later USB MSC (read-only first).
 
 ## Firmware plan (bridge, not started)
 - PIO handles the parallel timing (nibble mode first, EPP later).
