@@ -45,3 +45,9 @@ if(Python3_FOUND)
         set_tests_properties(zipimage_${name} PROPERTIES TIMEOUT 60 ENVIRONMENT "SIM_BOARD=$<TARGET_FILE:sim_board>")
     endforeach()
 endif()
+
+# The core of tools/zipscope.html, if Node is installed.
+find_program(NODE node)
+if(NODE)
+    add_test(NAME zipscope COMMAND ${NODE} --test ${CMAKE_CURRENT_LIST_DIR}/../../tools/test_zipscope.js)
+endif()
