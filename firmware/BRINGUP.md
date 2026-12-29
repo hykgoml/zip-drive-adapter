@@ -167,6 +167,8 @@ Each scan output starts with the jumper rules. The **unwired data lines** (the `
 
 ## Zip drive check (`zip`)
 
+Result, 2026-12-28, firmware 0.2, Z100P2 plugged directly into J1: pass, 6 of 6 runs identical (`IOMEGA`, `ZIP 100`, `J.03`, SCSI ID 6).
+
 `zip` finds the drive and reads its ID. It never touches a disk, and no disk is needed.
 
 **With the drive attached, use only `zip`, `info`, `status` and `leds`.** `walk`, `pattern`, `scan`, `dir out` and `ctrl` toggle the lines without following the drive's protocol.

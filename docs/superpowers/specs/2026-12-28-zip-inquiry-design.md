@@ -1,6 +1,6 @@
 # `zip` command: find the drive and read its ID
 
-Date: 2026-12-28. Status: awaiting user review.
+Date: 2026-12-28. Status: approved; implemented on branch zip-inquiry; works on the real drive.
 
 ## Purpose
 

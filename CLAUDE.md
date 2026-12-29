@@ -69,11 +69,11 @@ DB25 pins 18–25 are GND.
   - Design docs:
     - `docs/superpowers/specs/2026-11-25-bringup-firmware-design.md`
     - `docs/superpowers/plans/2026-11-26-bringup-firmware.md`
-- **`zip` command (firmware 0.2, branch `zip-inquiry`):** written and passing against the simulated Zip; **not yet tried on a real drive**. The user's drive is a Z100P2 (probably PPA; later Zip 100s use IMM, which `zip` can identify but not talk to).
+- **`zip` command (firmware 0.2, branch `zip-inquiry`):** works on the user's real drive (2026-12-28, 6 of 6 runs): a Z100P2, **PPA**, SCSI ID 6, `IOMEGA` / `ZIP 100` / `J.03`. Later Zip 100s use IMM, which `zip` can identify but not talk to.
   - Layers: `ppa_port` (PC register values to pins, the only place that translates), `ppa` (driver, reusable in the bridge), `imm_probe`, `zip` (command).
   - Spec: `docs/superpowers/specs/2026-12-28-zip-inquiry-design.md`. Hardware steps: `firmware/BRINGUP.md`, "Zip drive check".
   - With a drive attached, don't use `walk`, `pattern`, `scan`, `dir out` or `ctrl`.
-- **Next:** after `zip` works on the real drive, reading disk blocks, then USB MSC.
+- **Next:** reading disk blocks, then USB MSC.
 
 ## Firmware plan (bridge, not started)
 - PIO handles the parallel timing (nibble mode first, EPP later).
