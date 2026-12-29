@@ -278,6 +278,24 @@ static void test_serve_reads(void) {
     check_original();
 }
 
+/* Asking again must not read the disk again: only USB can have damaged the data. */
+static void test_serve_sends_again_without_reading(void) {
+    static const char *const REQ[] = {"r 5 2\n", "r 5 2\n", "r 5 1\n", "s\n", "r 5 1\n", "q\n", NULL};
+    static fake_query_t q = {.cdb = {0x06, 0, 0x02, 0, 0x3F, 0}, .sense = {5, 0x24, 0}};
+    setup();
+    fake_zip.queries = &q;
+    fake_zip.n_queries = 1;
+    const char *p = serve(REQ);
+    p = check_data(p + 20, 5, 2);
+    p = check_data(p, 5, 2);
+    p = check_data(p, 5, 1);
+    CHECK(strncmp(p, "S -\n", 4) == 0);
+    p = check_data(p + 4, 5, 1);
+    CHECK(strcmp(p, "ok\n") == 0);
+    CHECK(fake_zip_reads() == 3);
+    check_original();
+}
+
 static void test_serve_bad_block_goes_on(void) {
     static const char *const REQ[] = {"r 0 64\n", "r 0 40\n", "q\n", NULL};
     setup();
@@ -407,6 +425,7 @@ int main(int argc, char **argv) {
     PART(test_bus_fault_tells_about_the_settings);
     PART(test_no_disk);
     PART(test_serve_reads);
+    PART(test_serve_sends_again_without_reading);
     PART(test_serve_bad_block_goes_on);
     PART(test_serve_status);
     PART(test_serve_bad_requests);

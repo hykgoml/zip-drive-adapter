@@ -174,13 +174,21 @@ static bool number(const char **p, uint32_t *v) {
     return true;
 }
 
+/* The blocks that buf holds; count 0 = none. When the Mac asks for them again,
+ * the data was damaged on USB, and the disk need not be read again. */
+static uint32_t held_block, held_count;
+
 /* "r <block> <count>". False = the session must end, *err says why. */
 static bool answer_read(uint8_t id, uint32_t blocks, const char *p, const char **err) {
     uint32_t block, count;
     *err = "bad request";
     if (*p++ != ' ' || !number(&p, &block) || *p++ != ' ' || !number(&p, &count) || *p) return false;
     if (count == 0 || count > DISK_CHUNK || block >= blocks || count > blocks - block) return false;
-    disk_result_t r = disk_read_blocks(id, block, count, buf);
+    disk_result_t r = {.err = DISK_OK};
+    if (block != held_block || count != held_count) {
+        held_count = 0;
+        r = disk_read_blocks(id, block, count, buf);
+    }
     if (r.err == DISK_SENSE && r.key != 6) {
         out_printf("E %X %02X %02X\n", r.key, r.asc, r.ascq);
         return true;
@@ -189,6 +197,8 @@ static bool answer_read(uint8_t id, uint32_t blocks, const char *p, const char *
         *err = zip_disk_error(&r);
         return false;
     }
+    held_block = block;
+    held_count = count;
     leds_flash_read();
     out_printf("D %lu %lu %08lx\n", (unsigned long)block, (unsigned long)count,
                (unsigned long)crc32(buf, count * DISK_BLOCK));
@@ -198,6 +208,7 @@ static bool answer_read(uint8_t id, uint32_t blocks, const char *p, const char *
 
 static bool answer_status(uint8_t id, const char **err) {
     static const uint8_t CDB[6] = {0x06, 0, 0x02, 0, 0x3F, 0};
+    held_count = 0;
     disk_result_t r = disk_query(id, CDB, sizeof CDB, buf, 0x3F);
     if (r.err == DISK_LINK || (r.err == DISK_SENSE && r.key == 6)) {
         *err = zip_disk_error(&r);
@@ -245,6 +256,7 @@ static const char *serve(uint8_t id, uint32_t blocks, const uint8_t *settings) {
     (void)settings;
     char line[32];
     const char *err;
+    held_count = 0;
     out_printf("RESCUE 1 %lu %u\n", (unsigned long)blocks, DISK_BLOCK);
     while (next_request(line, sizeof line, &err)) {
         if (strcmp(line, "q") == 0) return NULL;

@@ -263,4 +263,6 @@ Needs firmware 0.7 and a healthy, expendable disk. Close any serial terminal fir
 5. The first 512 bytes of `a.img` (`xxd -l 512 a.img`) match `read 0`.
 6. `features` again: the settings (`C8 16`) and the spare sector counts are unchanged.
 
+Also check that `# zip serial:` in `a.img.map` is not blank; otherwise the program can't recognize the disk.
+
 If the program says the drive may still have the rescue settings, turn the drive's power off and on.

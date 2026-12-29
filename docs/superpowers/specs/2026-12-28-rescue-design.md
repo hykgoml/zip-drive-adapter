@@ -39,16 +39,17 @@ Steps, each with its own tests, code review and hardware check:
 | `q` | the session ends |
 
 - The Mac sends one request at a time. Any byte that arrives while the board is reading cancels the session.
-- A link error or a unit attention (reset, disk changed) ends the session, because the settings may be lost. The Mac program starts a new one, at most 3 times without progress.
+- A link error or a unit attention (reset, disk changed) ends the session, because the settings may be lost. The Mac program starts a new one, but stops when two in a row end without progress.
 - A chunk is read completely before anything is sent, so a failed read never sends partial data.
 - The CRC-32 (as in zlib) covers the way from the board to the Mac only. Nothing protects the parallel link; two images are compared for that.
 
 `zipimage.py IMAGE [--port PORT] [--map MAP]`, Python standard library only:
 
-- Reads in 64-block chunks. A bad CRC is asked for again, at most 3 times.
+- Reads in 64-block chunks. A bad CRC or cut-off data is asked for again, at most 3 times. The board then sends the same data again without reading the disk.
 - The map (default `IMAGE.map`) is a GNU ddrescue map file, written atomically at most every 5 s, after the image data has been flushed.
-- Resuming: the map also holds a comment with the disk's serial number; another disk is refused. An existing image without a map is never overwritten.
-- A chunk that can't be read is marked non-trimmed (`*`) for step 3. The program stops after 10 such chunks, at once on a hardware error (key 4), and when the number of spare sectors drops. It checks the spares every 16 MB.
+- Resuming: the map also holds a comment with the disk's serial number; another disk is refused. A disk without a usable serial number is resumed only with `--same-disk`. Comments also hold the image's file name and the spare sector counts, so spares used up between runs are noticed. An existing image without a map is never overwritten.
+- If the program can't tell that the original settings are back, it says to turn the drive's power off and on.
+- A chunk that can't be read (sense key 3 or 4) is marked non-trimmed (`*`) for step 3. The program stops after 10 such chunks, at once on a hardware error (key 4), at once and without marking anything on any other sense key, and when the number of spare sectors drops. It checks the spares every 16 MB.
 - Ctrl-C saves the map and ends the session properly.
 - Exit status: 0 complete, 1 incomplete, 2 could not start.
 

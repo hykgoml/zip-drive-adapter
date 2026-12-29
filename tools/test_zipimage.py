@@ -2,6 +2,8 @@
 
 Build it first: cmake -S firmware/test -B firmware/test/build && cmake --build firmware/test/build
 """
+import contextlib
+import io
 import os
 import pathlib
 import pty
@@ -13,6 +15,7 @@ import tempfile
 import time
 import tty
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SIM = pathlib.Path(os.environ.get("SIM_BOARD", HERE.parent / "firmware/test/build/sim_board"))
@@ -41,7 +44,12 @@ class Board:
     def __init__(self, **faults):
         self.master, self.slave = pty.openpty()
         tty.setraw(self.slave)
-        self.port = os.ttyname(self.slave)
+        for _ in range(50):  # macOS: fails now and then while other terminals come and go
+            try:
+                self.port = os.ttyname(self.slave)
+                break
+            except OSError:
+                time.sleep(0.01)
         env = dict(os.environ, **{"SIM_" + k.upper(): str(v) for k, v in faults.items()})
         self.sim = subprocess.Popen([SIM], stdin=self.master, stdout=self.master, stderr=subprocess.PIPE, env=env,
                                     text=True)
@@ -60,14 +68,16 @@ class ZipImageTest(unittest.TestCase):
         self.image = pathlib.Path(self.dir.name) / "disk.img"
         self.map = pathlib.Path(self.dir.name) / "disk.img.map"
 
-    def run_tool(self, *args, **faults):
+    def run_tool(self, *args, mode="C816", **faults):
+        """Runs the program. Expects advice about the settings only if they weren't restored."""
         board = Board(**faults)
         p = subprocess.run([sys.executable, TOOL, self.image, "--port", board.port, *args], capture_output=True,
                            text=True, timeout=50)
         self.report = board.close()
-        self.assertIn("mode=C816 errors=0", self.report, p.stdout + p.stderr)
-        self.assertIn("selected=0", self.report)
         self.out = p.stdout + p.stderr
+        self.assertIn(f"mode={mode} errors=0", self.report, self.out)
+        self.assertIn("selected=0", self.report)
+        self.assertEqual("turn its power off and on" in self.out, mode != "C816", self.out)
         self.assertNotIn("Traceback", self.out)
         return p.returncode
 
@@ -91,7 +101,7 @@ class ZipImageTest(unittest.TestCase):
     def test_usb_error_is_read_again(self):
         self.assertEqual(self.run_tool(corrupt=3, blocks=640), 0, self.out)
         self.assertEqual(self.image.read_bytes(), disk(640))
-        self.assertEqual(self.reads(), 11)
+        self.assertEqual(self.reads(), 10)  # the board sends it again without reading the disk
 
     def test_bad_blocks_are_marked_and_skipped(self):
         self.assertEqual(self.run_tool(blocks=640, bad=200, bad_count=3), 1, self.out)
@@ -123,7 +133,7 @@ class ZipImageTest(unittest.TestCase):
 
     def test_gives_up_on_a_dead_drive(self):
         self.assertEqual(self.run_tool(die=5, dead=1, blocks=640), 1, self.out)
-        self.assertEqual(self.reads(), 5 + 3)
+        self.assertEqual(self.reads(), 5 + 1)
 
     def test_interrupt_and_resume(self):
         board = Board(blocks=4096)
@@ -153,9 +163,9 @@ class ZipImageTest(unittest.TestCase):
         self.assertIn("mode=C816 errors=0", board.close())
 
     def test_other_disk_is_refused(self):
-        self.assertEqual(self.run_tool(blocks=640, bad=200, bad_count=1, serial="AAAA"), 1, self.out)
+        self.assertEqual(self.run_tool(blocks=640, bad=200, bad_count=1, serial="AAAA1"), 1, self.out)
         before = self.image.read_bytes(), self.map.read_bytes()
-        self.assertEqual(self.run_tool(blocks=640, serial="BBBB"), 2, self.out)
+        self.assertEqual(self.run_tool(blocks=640, serial="BBBB1"), 2, self.out)
         self.assertIn("different disk", self.out)
         self.assertEqual(self.reads(), 0)
         self.assertEqual((self.image.read_bytes(), self.map.read_bytes()), before)
@@ -180,6 +190,113 @@ class ZipImageTest(unittest.TestCase):
         self.assertEqual(self.run_tool(blocks=128), 0, self.out)
         self.assertEqual(self.run_tool(blocks=128), 0, self.out)
         self.assertEqual(self.reads(), 0)
+
+    def test_cut_off_usb_data_is_asked_for_again(self):
+        started = time.monotonic()
+        self.assertEqual(self.run_tool(short=3, blocks=640), 0, self.out)
+        self.assertEqual(self.image.read_bytes(), disk(640))
+        self.assertLess(time.monotonic() - started, 20)
+
+    def test_says_when_settings_may_be_left_after_a_fault(self):
+        started = time.monotonic()
+        self.assertEqual(self.run_tool(fault=3, blocks=640, mode="8803"), 1, self.out)
+        self.assertIn("simulated", self.out)
+        self.assertLess(time.monotonic() - started, 20)
+
+    def test_says_when_settings_could_not_be_restored(self):
+        self.assertEqual(self.run_tool(no_restore=3, blocks=640, mode="8803"), 0, self.out)
+
+    def test_says_when_the_board_vanishes(self):
+        board = Board(blocks=16384)
+        p = subprocess.Popen([sys.executable, TOOL, self.image, "--port", board.port], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True)
+        while not (self.image.exists() and self.image.stat().st_size > 200 * 512):
+            time.sleep(0.01)
+        os.close(board.slave)
+        board.sim.kill()
+        board.sim.communicate()
+        out = p.communicate(timeout=20)[0]
+        self.assertEqual(p.returncode, 1, out)
+        self.assertNotIn("Traceback", out)
+        self.assertIn("turn its power off and on", out)
+
+    def test_other_drive_errors_do_not_mark_blocks_bad(self):
+        for key in 2, 11:
+            self.assertEqual(self.run_tool(blocks=128, sense=key), 1, self.out)
+            self.assertEqual(self.reads(), 1)
+            self.assertEqual(self.areas(), [(0, 128 * 512, "?")])
+        self.assertEqual(self.run_tool(blocks=128), 0, self.out)
+        self.assertEqual(self.image.read_bytes(), disk(128))
+
+    def test_disk_changed_during_the_copy(self):
+        self.assertEqual(self.run_tool(blocks=640, swap=4), 1, self.out)
+        self.assertIn("different disk", self.out)
+        self.assertEqual(self.areas(), [(0, 256 * 512, "+"), (256 * 512, 384 * 512, "?")])
+
+    def test_unknown_serial_is_not_resumed(self):
+        self.assertEqual(self.run_tool(blocks=640, sense=2, serial=""), 1, self.out)
+        self.assertIn("no usable serial number", self.out)
+        self.assertEqual(self.run_tool(blocks=640, serial=""), 2, self.out)
+        self.assertEqual(self.reads(), 0)
+        self.assertEqual(self.run_tool("--same-disk", blocks=640, serial=""), 0, self.out)
+        self.assertEqual(self.image.read_bytes(), disk(640))
+
+    def test_spares_used_up_between_runs(self):
+        self.assertEqual(self.run_tool(blocks=640, sense=2), 1, self.out)
+        self.assertEqual(self.run_tool(blocks=640, spares=120), 2, self.out)
+        self.assertIn("spare", self.out)
+        self.assertEqual(self.reads(), 0)
+        self.assertEqual(self.run_tool(blocks=640, spares=120), 0, self.out)  # told once; the user goes on
+
+    def test_image_shorter_than_its_map_is_refused(self):
+        self.assertEqual(self.run_tool(blocks=128), 0, self.out)
+        os.truncate(self.image, 1000)
+        self.assertEqual(self.run_tool(blocks=128), 2, self.out)
+        self.assertEqual(self.image.stat().st_size, 1000)
+
+    def test_map_of_another_image_is_refused(self):
+        self.assertEqual(self.run_tool(blocks=128), 0, self.out)
+        other = self.image.with_name("precious.img")
+        other.write_bytes(b"p" * 128 * 512)
+        first, self.image = self.image, other
+        self.assertEqual(self.run_tool("--map", str(self.map), blocks=128), 2, self.out)
+        self.assertEqual(other.read_bytes(), b"p" * 128 * 512)
+        self.image = first.with_name("new.img")
+        self.assertEqual(self.run_tool("--map", str(self.image), blocks=128), 2, self.out)
+        self.assertFalse(self.image.exists())
+
+    def test_oldest_supported_python(self):
+        python = "/usr/bin/python3"
+        if not os.path.exists(python):
+            self.skipTest("no system Python")
+        board = Board(blocks=128)
+        p = subprocess.run([python, TOOL, self.image, "--port", board.port], capture_output=True, text=True, timeout=50)
+        board.close()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("SHA-256", p.stdout)
+
+    def test_map_is_saved_along_the_way_after_the_data(self):
+        events = []
+
+        class FakeBoard:
+            blocks = 256
+            serving = True
+
+            def status(self):
+                return None
+
+            def read(self, block, count):
+                return bytes(count * 512)
+
+        copy = zipimage.Copy(FakeBoard(), self.image, self.map, 1000, False)
+        with mock.patch.object(zipimage, "MAP_EVERY_S", -1), \
+                mock.patch.object(zipimage, "sync", lambda f: events.append("sync")), \
+                mock.patch.object(zipimage.Map, "save", lambda m, path: events.append(m.total("+"))), \
+                contextlib.redirect_stdout(io.StringIO()):
+            copy.open()
+            copy.pass_one()
+        copy.file.close()
+        self.assertEqual(events, ["sync", 0] + [e for n in range(1, 5) for e in ("sync", n * 64 * 512)])
 
     def test_no_board(self):
         p = subprocess.run([sys.executable, TOOL, self.image, "--port", "/dev/does-not-exist"], capture_output=True,

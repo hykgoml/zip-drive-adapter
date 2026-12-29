@@ -16,7 +16,8 @@
 #include "leds.h"
 
 static bool open_port = true;
-static long corrupt_frame, frames, spare_drop_after, die_after;
+static long corrupt_frame, short_frame, frames, spare_drop_after, die_after, fault_after, no_restore_after, swap_after;
+static fake_query_t status;
 
 static long env(const char *name, long otherwise) {
     const char *v = getenv(name);
@@ -65,13 +66,20 @@ void io_write_raw(const void *data, size_t n) {
     static uint8_t copy[64 * 512];
     memcpy(copy, data, n);
     if (++frames == corrupt_frame) copy[n / 2] ^= 1;
-    send_all(copy, n);
+    send_all(copy, frames == short_frame ? n / 2 : n); /* the SDK drops data after 500 ms */
 }
-
-static fake_query_t status;
 
 static void on_op(const fake_call_t *c) {
     if (spare_drop_after && fake_zip_reads() >= spare_drop_after) status.reply[0x0E] = 120;
+    if (fault_after && fake_zip_reads() >= fault_after && !fake_zip_selected() && !bus_faulted()) bus_fault("simulated");
+    if (no_restore_after && fake_zip_reads() >= no_restore_after) fake_zip.reset_keeps_mode = fake_zip.mode_refused = true;
+    if (swap_after && fake_zip_reads() == swap_after) { /* another disk: the next READ says so */
+        status.reply[0x16] = 'Z';
+        memcpy(fake_zip.read_sense, "\x06\x28\x00", 3);
+    } else if (swap_after && fake_zip_reads() > swap_after) {
+        memset(fake_zip.read_sense, 0, 3);
+        swap_after = 0;
+    }
     if (die_after && fake_zip_reads() >= die_after) {
         fake_zip.stop = true; /* the drive stops answering, once */
         fake_zip.stop_op = 0x28;
@@ -100,12 +108,17 @@ int main(void) {
         fake_zip.read_sense[1] = 0x44;
     }
     corrupt_frame = env("SIM_CORRUPT", 0);
+    short_frame = env("SIM_SHORT", 0);
+    fault_after = env("SIM_FAULT", 0);
+    no_restore_after = env("SIM_NO_RESTORE", 0);
+    swap_after = env("SIM_SWAP", 0);
     spare_drop_after = env("SIM_SPARE_DROP", 0);
     die_after = env("SIM_DIE", 0);
 
     static const uint8_t PAGE[22] = {0x02, 0x3D, 0, 2, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 126, 0, 0, 0, 126, 0, 0, 0};
     memcpy(status.cdb, "\x06\0\x02\0\x3F\0", 6);
     memcpy(status.reply, PAGE, sizeof PAGE);
+    status.reply[0x0E] = (uint8_t)env("SIM_SPARES", 126);
     uint32_t last = fake_zip.blocks - 1u;
     for (int i = 0; i < 4; i++) status.reply[5 + i] = (uint8_t)(last >> (24 - 8 * i));
     const char *serial = getenv("SIM_SERIAL");
