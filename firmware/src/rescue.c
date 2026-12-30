@@ -27,6 +27,8 @@ typedef enum {
 
 static uint8_t buf[DISK_CHUNK * DISK_BLOCK]; /* 32 KB */
 static char msg[120];
+static uint8_t drive_retries; /* the drive's own number */
+static bool last_resort;      /* 'h' was asked for */
 
 static bool same(const uint8_t *a, const uint8_t *b) { return memcmp(a, b, DISK_RECOVERY_LEN) == 0; }
 
@@ -107,6 +109,7 @@ static const char *with_gentle_settings(uint8_t id, bool verbose, gentle_fn work
     if (!(original[0] & DISK_ARRE) || same(wanted, original))
         return "the rescue settings are already on; turn the drive's power off and on, then try again";
 
+    drive_retries = original[1];
     err = apply(id, wanted);
     if (!err && !bus_faulted()) err = work(id, blocks, wanted);
     *how = restore(id, original);
@@ -177,6 +180,13 @@ static bool number(const char **p, uint32_t *v) {
 /* The blocks that buf holds; count 0 = none. When the Mac asks for them again,
  * the data was damaged on USB, and the disk need not be read again. */
 static uint32_t held_block, held_count;
+static uint8_t held_sense[3]; /* key 0 = good data; else it came damaged, with this error */
+
+static void send_damaged(void) {
+    out_printf("B %lu 1 %08lx %X %02X %02X\n", (unsigned long)held_block, (unsigned long)crc32(buf, DISK_BLOCK),
+               held_sense[0], held_sense[1], held_sense[2]);
+    io_write_raw(buf, DISK_BLOCK);
+}
 
 /* "r <block> <count>". False = the session must end, *err says why. */
 static bool answer_read(uint8_t id, uint32_t blocks, const char *p, const char **err) {
@@ -187,9 +197,20 @@ static bool answer_read(uint8_t id, uint32_t blocks, const char *p, const char *
     disk_result_t r = {.err = DISK_OK};
     if (block != held_block || count != held_count) {
         held_count = 0;
+        memset(held_sense, 0, sizeof held_sense);
         r = disk_read_blocks(id, block, count, buf);
+    } else if (held_sense[0]) {
+        send_damaged();
+        return true;
     }
     if (r.err == DISK_SENSE && r.key != 6) {
+        if (last_resort && (r.key == 3 || r.key == 4) && count == 1 && r.got == DISK_BLOCK) {
+            held_block = block; /* damaged, but better than nothing */
+            held_count = 1;
+            memcpy(held_sense, (uint8_t[]){r.key, r.asc, r.ascq}, 3);
+            send_damaged();
+            return true;
+        }
         out_printf("E %X %02X %02X\n", r.key, r.asc, r.ascq);
         return true;
     }
@@ -252,16 +273,32 @@ static bool next_request(char *line, size_t size, const char **err) {
     }
 }
 
+/* 'h': for the last try at bad blocks, the drive's own retries and "return bad data". */
+static const char *use_last_resort(uint8_t id, const uint8_t *gentle) {
+    uint8_t s[DISK_RECOVERY_LEN];
+    memcpy(s, gentle, sizeof s);
+    s[0] |= DISK_TB;
+    s[1] = drive_retries;
+    const char *err = apply(id, s);
+    if (err || bus_faulted()) return err;
+    last_resort = true;
+    held_count = 0;
+    out_printf("H\n");
+    return NULL;
+}
+
 static const char *serve(uint8_t id, uint32_t blocks, const uint8_t *settings) {
-    (void)settings;
     char line[32];
     const char *err;
     held_count = 0;
-    out_printf("RESCUE 1 %lu %u\n", (unsigned long)blocks, DISK_BLOCK);
+    last_resort = false;
+    out_printf("RESCUE 2 %lu %u\n", (unsigned long)blocks, DISK_BLOCK);
     while (next_request(line, sizeof line, &err)) {
         if (strcmp(line, "q") == 0) return NULL;
         if (strcmp(line, "s") == 0) {
             if (!answer_status(id, &err)) return err;
+        } else if (strcmp(line, "h") == 0) {
+            if ((err = use_last_resort(id, settings)) != NULL || bus_faulted()) return err;
         } else if (line[0] == 'r') {
             if (!answer_read(id, blocks, line + 1, &err)) return err;
         } else {

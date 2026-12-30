@@ -25,7 +25,38 @@ Steps, each with its own tests, code review and hardware check:
 - The board sends blocks in chunks with a CRC-32; the Mac asks again if it doesn't match.
 - A Python program saves the image and a map in the format of GNU ddrescue, and can resume.
 - Passes: large chunks with few retries, skipping past trouble; then the gaps block by block; then more retries; last, bad blocks with "return bad data" (TB) on, always marked as damaged.
-- It stops by itself on hardware errors (sense key 4) or when the spare counts drop.
+- It stops by itself when the drive can't read good areas any more, or when the spare counts drop.
+
+## Step 3: bad blocks
+
+Every failed read can make the drive click and may wear the heads, so the aim is few failed reads, and the most data before the first ones that matter. This replaces step 2's rules for unreadable chunks.
+
+**After every failed read** (key 3 or 4) the program reads one block that was copied before and compares it with the image. The block is a different one each time, far from the failure and from the last check, because the drive may still have that in memory. The same data means a bad spot: it is marked, and the copy goes on. An error or different data means a failing drive: the program stops and marks nothing. If nothing far enough away has been copied, it reads up to two untried blocks, chosen at random, without comparing; one that works is enough.
+
+The failed read is saved in the map before the check. If the program is stopped during the check, the next run does the check first and doesn't read the bad piece again.
+
+**At most 10 failed reads per run** (`--max-errors N`). Then it stops; the same command goes on without repeating the failed reads. The user can listen to the drive and decide.
+
+**Passes**, each finished before the next:
+
+1. Untried areas in 64-block chunks. After a failure it jumps ahead: 1 chunk, then 2, 4 and so on up to 64 while failures continue. A failed chunk is marked `*`.
+2. What was jumped over, in the same way but without jumping.
+3. Trimming: each `*` area block by block, from the front to the first bad block, then from the back to the last one. What is between is marked `/`. For one bad block this costs one more failed read; halving would cost up to six.
+4. Scraping: the `/` areas block by block. Bad blocks are marked `-`.
+5. Only with `--last-resort`: each `-` block once more, with the drive's own number of retries (22) and "return bad data" (TB) on. If it reads without an error, it is good. If it comes with an error, the data goes into the image, but the block stays `-` and is listed in the map as damaged. Each block is tried once, over all runs.
+
+**A read that ends the session twice** in the same place (the drive stops answering) counts as a failed read, if the drive works after the new start. The program waits 1, 2, then 4 s before a new start, and stops after 4 lost sessions in a row without progress.
+
+At the end the image is extended to the disk's full size, and the bad blocks are listed. Exit status 1 as long as any block is bad.
+
+Protocol version 2 (firmware 0.8) adds:
+
+| Request | Answer |
+|---|---|
+| `h` | `H`; until the session ends the drive uses its own retry count and TB. ARRE stays off, error correction stays on |
+| `r <block> 1` after `h` | also `B <block> 1 <crc32> <key> <asc> <ascq>` and 512 raw bytes: damaged data, for sense keys 3 and 4. Asked again, the board sends the same data without reading the disk |
+
+Hardware check, with the expendable disk that has a bad spot at 69504 to 69567: resume its image and listen. Then `features`: spares and settings unchanged. READ LONG and TB are untested on this drive; TB may return nothing for key 4, because the drive never found the block.
 
 ## Step 2: `rescue serve [force]` and `tools/zipimage.py`
 
@@ -58,6 +89,8 @@ Tests: the board side in `test_rescue`; the program against `sim_board`, which i
 Result, 2026-12-28, firmware 0.7, Z100P2 J.03: pass with a healthy disk. Two complete copies (196,608 blocks, 1,198 s each, 84 KB/s) are identical, block 0 matches `read 0`, and the settings and spare counts are unchanged. Interrupting and resuming was tested on another disk.
 
 That other disk has a bad spot in blocks 69504 to 69567: the drive answers 4/E1/00 (hardware error, code specific to Iomega, meaning unknown) with a click, twice in the same place. Block 69504 alone reads fine. The drive then copied the healthy disk without an error, so the fault is in the disk. **So key 4 can mean a bad spot, not only a broken drive.** Its defect list is about 1,900 bytes long; the healthy disk's is 176. It is a good test disk for step 3.
+
+Step 3 on that disk, 2026-12-29: the damaged area is larger, blocks 69504 to 71359. Everything else was copied (99.1%). Details are in `firmware/BRINGUP.md`, "Bad spot check". Single blocks and `--last-resort` are still to be tried.
 
 Hardware check: image a healthy disk twice; both files must be identical, block 0 must match `read 0`, and `features` must be unchanged. Note the speed.
 

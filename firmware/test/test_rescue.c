@@ -224,11 +224,13 @@ static void test_no_disk(void) {
 static const char *const *script;
 static size_t answered_len;
 static uint8_t mode_while_serving[8];
+static bool ignore_later; /* MODE SELECT stops working once serving */
 static void mac(const fake_call_t *c) {
     if (*script && fake_io_output_len() != answered_len && !fake_zip_selected() &&
-        strstr(fake_io_output(), "RESCUE 1 ")) {
+        strstr(fake_io_output(), "RESCUE 2 ")) {
         answered_len = fake_io_output_len();
         memcpy(mode_while_serving, fake_zip_mode(), 8);
+        if (ignore_later) fake_zip.mode_ignored = true;
         fake_io_push(*script++);
     }
     event_later(c);
@@ -269,7 +271,7 @@ static void test_serve_reads(void) {
     CHECK(crc32_slow((const uint8_t *)"123456789", 9) == 0xCBF43926u);
     setup();
     const char *p = serve(REQ);
-    CHECK(strncmp(p, "RESCUE 1 196608 512\n", 20) == 0);
+    CHECK(strncmp(p, "RESCUE 2 196608 512\n", 20) == 0);
     p = check_data(p + 20, 0, 1);
     p = check_data(p, 100, 64);
     p = check_data(p, 196600, 8);
@@ -302,9 +304,56 @@ static void test_serve_bad_block_goes_on(void) {
     fake_zip.bad_from = 50;
     fake_zip.bad_count = 1;
     const char *p = serve(REQ);
-    CHECK(strncmp(p, "RESCUE 1 196608 512\nE 3 11 00\n", 30) == 0); /* and none of the 50 good blocks */
+    CHECK(strncmp(p, "RESCUE 2 196608 512\nE 3 11 00\n", 30) == 0); /* and none of the 50 good blocks */
     p = check_data(p + 30, 0, 40);
     CHECK(strcmp(p, "ok\n") == 0);
+    check_original();
+}
+
+/* 'h': the drive's own retries and "return bad data", with ARRE still off. */
+static void last_resort(uint8_t key) {
+    static const char *const REQ[] = {"r 50 1\n", "h\n", "r 50 1\n", "r 50 1\n", "r 49 2\n", "r 49 1\n", "q\n", NULL};
+    static const uint8_t HARD[8] = {0x01, 0x06, 0xA8, 0x16};
+    uint8_t want[512];
+    char head[64];
+    setup();
+    fake_zip.bad_from = 50;
+    fake_zip.bad_count = 1;
+    fake_zip.bad_sense[0] = key;
+    fake_zip.bad_sense[1] = 0x11;
+    for (int i = 0; i < 512; i++) want[i] = i >= 100 && i < 108 ? 0xEE : fake_zip_disk_byte(50, i);
+    int n = snprintf(head, sizeof head, "B 50 1 %08x %u 11 00\n", (unsigned)crc32_slow(want, 512), key);
+    char err[16];
+    snprintf(err, sizeof err, "E %u 11 00\nH\n", key);
+    const char *p = serve(REQ) + 20;
+    CHECK(strncmp(p, err, 12) == 0);
+    p += 12;
+    for (int i = 0; i < 2; i++) {
+        CHECK(strncmp(p, head, (size_t)n) == 0 && memcmp(p + n, want, 512) == 0);
+        p += n + 512;
+    }
+    CHECK(strncmp(p, err, 10) == 0); /* only single blocks may come damaged */
+    p = check_data(p + 10, 49, 1);
+    CHECK(strcmp(p, "ok\n") == 0);
+    CHECK(memcmp(mode_while_serving, HARD, 8) == 0);
+    CHECK(fake_zip_reads() == 4); /* the second time it comes from the buffer, still as damaged */
+    check_original();
+}
+
+static void test_serve_last_resort(void) {
+    last_resort(3);
+    last_resort(4);
+}
+
+static void test_serve_last_resort_refused(void) {
+    static const char *const REQ[] = {"h\n", "r 0 1\n", NULL}, *const ODD[] = {"h 1\n", NULL};
+    setup();
+    ignore_later = true;
+    CHECK_CONTAINS(serve(REQ), "error: the drive did not take the settings");
+    CHECK(fake_zip_reads() == 0);
+    ignore_later = false;
+    setup();
+    CHECK_CONTAINS(serve(ODD), "error: bad request\n");
     check_original();
 }
 
@@ -317,7 +366,7 @@ static void test_serve_status(void) {
     setup();
     fake_zip.queries = &q;
     fake_zip.n_queries = 1;
-    CHECK(strcmp(serve(REQ), "RESCUE 1 196608 512\nS -\nok\n") == 0);
+    CHECK(strcmp(serve(REQ), "RESCUE 2 196608 512\nS -\nok\n") == 0);
     check_original();
     memset(q.sense, 0, 3);
     q.reply_len = 63;
@@ -427,6 +476,8 @@ int main(int argc, char **argv) {
     PART(test_serve_reads);
     PART(test_serve_sends_again_without_reading);
     PART(test_serve_bad_block_goes_on);
+    PART(test_serve_last_resort);
+    PART(test_serve_last_resort_refused);
     PART(test_serve_status);
     PART(test_serve_bad_requests);
     PART(test_serve_ends_when_settings_may_be_lost);

@@ -16,7 +16,7 @@
 #include "leds.h"
 
 static bool open_port = true;
-static long corrupt_frame, short_frame, frames, spare_drop_after, die_after, fault_after, no_restore_after, swap_after;
+static long corrupt_frame, short_frame, frames, spare_drop_after, die_after, fault_after, no_restore_after, swap_after, break_after, hang_block;
 static fake_query_t status;
 
 static long env(const char *name, long otherwise) {
@@ -80,13 +80,22 @@ static void on_op(const fake_call_t *c) {
         memset(fake_zip.read_sense, 0, 3);
         swap_after = 0;
     }
+    if (break_after && fake_zip_reads() >= break_after) memcpy(fake_zip.read_sense, "\x04\xE1\x00", 3);
+    if (hang_block) {
+        const uint8_t *d = fake_zip_cdb();
+        long lba = (long)d[3] << 16 | (long)d[4] << 8 | d[5];
+        fake_zip.stop = d[0] == 0x28 && lba <= hang_block && hang_block < lba + d[8];
+        fake_zip.stop_op = 0x28;
+        fake_zip.stop_phase = ZIP_DATA;
+        fake_zip.wrong_phase = true;
+    }
     if (die_after && fake_zip_reads() >= die_after) {
         fake_zip.stop = true; /* the drive stops answering, once */
         fake_zip.stop_op = 0x28;
         fake_zip.stop_phase = ZIP_DATA;
         fake_zip.wrong_phase = true;
         die_after = 0;
-    } else if (fake_zip.stop && !fake_zip_selected()) {
+    } else if (!hang_block && fake_zip.stop && !fake_zip_selected()) {
         fake_zip.stop = env("SIM_DEAD", 0) != 0;
     }
     fake_zip_on_op(c);
@@ -102,6 +111,12 @@ int main(void) {
     fake_zip.blocks = (uint32_t)env("SIM_BLOCKS", 2048);
     fake_zip.bad_from = (uint32_t)env("SIM_BAD", 0);
     fake_zip.bad_count = (uint32_t)env("SIM_BAD_COUNT", 0);
+    if (env("SIM_BAD_KEY", 3) == 4) memcpy(fake_zip.bad_sense, "\x04\xE1\x00", 3);
+    fake_zip.bad_no_data = env("SIM_BAD_NO_DATA", 0) != 0;
+    fake_zip.bad_retries = (int)env("SIM_BAD_RETRIES", 0);
+    fake_zip.corrupt_read = (int)env("SIM_FLIP", 0);
+    break_after = env("SIM_BREAK", 0);
+    hang_block = env("SIM_HANG", 0);
     long key = env("SIM_SENSE", 0);
     if (key) {
         fake_zip.read_sense[0] = (uint8_t)key;

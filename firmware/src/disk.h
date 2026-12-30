@@ -44,6 +44,7 @@ disk_result_t disk_eject(uint8_t id);
  * holds flags, byte 1 the read retries. Setting them is never permanent. */
 #define DISK_RECOVERY_LEN 6u
 #define DISK_ARRE 0x40u /* in byte 0: replace weak blocks when reading */
+#define DISK_TB 0x20u   /* in byte 0: return bad data too, with its error */
 disk_result_t disk_get_recovery(uint8_t id, uint8_t settings[DISK_RECOVERY_LEN]);
 disk_result_t disk_set_recovery(uint8_t id, const uint8_t settings[DISK_RECOVERY_LEN]);
 

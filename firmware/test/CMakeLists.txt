@@ -46,8 +46,10 @@ if(Python3_FOUND)
     endforeach()
 endif()
 
-# The core of tools/zipscope.html, if Node is installed.
+# The parts of tools/zipscope.html that don't touch the page, if Node is installed.
 find_program(NODE node)
 if(NODE)
-    add_test(NAME zipscope COMMAND ${NODE} --test ${CMAKE_CURRENT_LIST_DIR}/../../tools/test_zipscope.js)
+    foreach(t zipscope zipscope_files)
+        add_test(NAME ${t} COMMAND ${NODE} --test ${CMAKE_CURRENT_LIST_DIR}/../../tools/test_${t}.js)
+    endforeach()
 endif()

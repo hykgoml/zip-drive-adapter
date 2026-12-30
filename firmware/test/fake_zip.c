@@ -191,12 +191,18 @@ static void execute(void) {
             fail(5, 0x21, 0);
         } else {
             int n = c[8];
-            if (fake_zip.bad_count && lba < fake_zip.bad_from + fake_zip.bad_count && lba + (uint32_t)n > fake_zip.bad_from) {
-                n = lba < fake_zip.bad_from ? (int)(fake_zip.bad_from - lba) : 0; /* the good ones come first */
-                fail(3, 0x11, 0);
+            bool damaged = false;
+            if (fake_zip.bad_count && lba < fake_zip.bad_from + fake_zip.bad_count && lba + (uint32_t)n > fake_zip.bad_from &&
+                !(fake_zip.bad_retries && st.mode[3] >= fake_zip.bad_retries)) {
+                const uint8_t *s = fake_zip.bad_sense;
+                damaged = n == 1 && (st.mode[2] & 0x20) && !fake_zip.bad_no_data; /* TB: the data comes anyway */
+                if (!damaged) n = lba < fake_zip.bad_from ? (int)(fake_zip.bad_from - lba) : 0; /* the good ones come first */
+                if (s[0]) fail(s[0], s[1], s[2]);
+                else fail(3, 0x11, 0);
             }
             for (int b = 0; b < n; b++)
                 for (int i = 0; i < 512; i++) reply[b * 512 + i] = fake_zip_disk_byte(lba + (uint32_t)b, i);
+            if (damaged) memset(reply + 100, 0xEE, 8);
             if (reads == fake_zip.corrupt_read) reply[300] ^= 0x10;
             reply_len = n == 1 ? fake_zip.read_len : (size_t)n * 512;
             delay = fake_zip.read_delay_us;
