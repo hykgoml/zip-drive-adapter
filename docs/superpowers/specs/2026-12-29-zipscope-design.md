@@ -1,6 +1,6 @@
 # ZipScope: look at Zip disk images in the browser
 
-Date: 2026-12-29. Status: design approved in conversation; step 1 built on branch `zipscope`, works with both real test images (100 MB in under a second).
+Date: 2026-12-29. Status: design approved in conversation; steps 1 and 2 built, work with both real test images (100 MB in under a second).
 
 ## Purpose
 
@@ -11,7 +11,7 @@ One file, `tools/zipscope.html`. Double-click it to open it. Nothing to install,
 | Step | Content |
 |---|---|
 | 1 | Block map (copy status, contents), problem list, block viewer |
-| 2 | Partitions and files: Mac (HFS) and PC (FAT16). Browse, preview, save; which file a block belongs to; list of damaged files |
+| 2 | Partitions and files: Mac (HFS, HFS+) and PC (FAT12, FAT16). Browse, preview, save; which file a block belongs to; list of damaged files |
 | 3 | Live view while a disk is being copied |
 | later | The same page served over Wi-Fi by a Pico 2 W, reading blocks from the drive |
 
@@ -62,13 +62,34 @@ A block that was not copied is **never** shown as empty, although the image hold
 - **Block viewer:** the block's status, and its bytes in hex and text. For a block that was not copied it says so instead of showing zeros. Damaged data is shown with a warning.
 - Light and dark, following the system.
 
+## Files on the disk (step 2)
+
+The page's `files` script finds volumes and files and never writes. It reads only what it needs through the source, so it also suits a slow one.
+
+- **Volumes:** from the Apple or PC partition table, else at block 0, else at the usual places (32, 64, 96) with a note. An HFS+ volume inside an HFS volume, as Mac OS made them, is opened directly. FAT32 is recognized but not read.
+- **Damage:** a block of a FAT that is missing is taken from the second FAT. If links in a Mac file list are broken, every node is looked at. Whatever can't be read is reported in a note, never silently left out.
+- **Each file:** how many of its blocks are missing (only up to the end of its data), and how many bytes have an unknown place.
+- **Each block:** the file it belongs to, free space, the disk's own lists, or unknown. Free space may hold remains of deleted files.
+- **Screen:** folders, sizes, dates, status; "Damaged only"; a sentence that says where the missing blocks are. Choosing a file shows its blocks on the map and a preview (text, JPEG, PNG, GIF, BMP, otherwise hex). Saving keeps zeros where blocks are missing. The resource fork is saved as a separate file.
+- **Not included:** deleted files, FAT32, Mac file formats, passwords.
+
+Results on real images, 2026-12-29:
+
+| Disk | Result |
+|---|---|
+| PC reference disk (FAT16) | All 97 files identical to what macOS reads. Its 196,186 numbered sectors all have the right address and CRC-32, which also proves the copy itself |
+| Mac disk with the damaged area (HFS+ in HFS) | No files, erased in October 2025; macOS agrees, down to the number of free blocks. All 1,728 missing blocks are in free space |
+
+Classic HFS has only been tried with made-up disks.
+
 ## Safety
 
-- File contents and names are untrusted: they reach the page only as text (`textContent`) or pixels.
+- File contents and names are untrusted: they reach the page only as text (`textContent`), pixels, or pictures of a fixed list of types.
 - A content security policy blocks all network access.
 - If the image changes on disk while it is open, reading fails; the page says so and asks to open it again.
 
 ## Tests
 
 - `tools/test_zipscope.js` (Node's own test runner, no packages): the page's `core` script, which doesn't touch the page itself. Part of ctest if Node is installed.
+- `tools/test_zipscope_files.js`: the `files` script, with small disks from `tools/zipscope_disks.js`, damaged in many ways. Also in ctest.
 - `tools/test_zipscope_page.js`: the whole page in headless Chrome, with made-up files. Run by hand; not part of ctest.

@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
+const { pcDisk, hfsPlusDisk } = require("./zipscope_disks.js");
 
 const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zipscope-"));
@@ -152,6 +153,69 @@ test("an image that changes while it is open", async () => {
   await until(`document.getElementById("error").textContent.includes("can't be read any more")`);
 });
 
+const click = (selector, label) => run(`[...document.querySelectorAll(${JSON.stringify(selector)})].find((b) => b.textContent === ${JSON.stringify(label)}).click()`);
+const mapWith = (size, bad) => `# Mapfile.\n0 ? 1\n0 ${bad * 512} +\n${bad * 512} 512 -\n${(bad + 1) * 512} ${size - (bad + 1) * 512} +\n`;
+
+test("files on a PC disk, one damaged", async () => {
+  const pc = pcDisk(), bad = pc.data + 3;  // the third block of readme.txt
+  pc.img.fill(0, bad * 512, (bad + 1) * 512);
+  await open(file("pc.img", pc.img), file("pc.map", mapWith(pc.img.length, bad)));
+  await until(`${idle} && document.querySelectorAll("#filelist tr").length > 1`);
+  assert.match(await text("loss"), /1 file is damaged/);
+  assert.match(await text("filelist"), /SUB[\s\S]*readme\.txt\s+1,300\s+1999-12-31\s+1 block missing/);
+  assert.match(await text("what"), /readme\.txt/);  // the owner of the first problem block
+  await run(`document.getElementById("onlyDamaged").click()`);
+  assert.equal(await run(`document.querySelectorAll("#filelist tr").length`), 2);
+  await click("#filelist button", "readme.txt");
+  assert.match(await text("fileinfo"), /1 block of this file was not copied/);
+  assert.equal(await run(`document.getElementById("all").hidden`), false);
+  await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: dir });
+  await click("#filebox button", "Save (damaged)");
+  const saved = path.join(dir, "readme.txt");
+  for (let i = 0; i < 100 && !fs.existsSync(saved); i++) await new Promise((r) => setTimeout(r, 50));
+  const want = Buffer.from(pc.readme);
+  want.fill(0, 1024);
+  assert.deepEqual(fs.readFileSync(saved), want);
+  await run(`document.getElementById("onlyDamaged").click()`);
+  await click("#filelist button", "SUB");
+  await click("#filelist button", "A long file name.txt");
+  await until(`document.getElementById("preview").textContent === "deep file\\n"`);
+  assert.match(await text("where"), /MYDISK/);
+  await click("#where button", "MYDISK");
+  assert.match(await text("filelist"), /readme\.txt/);
+  assert.deepEqual(events, []);
+});
+
+test("files on a Mac disk", async () => {
+  const mac = hfsPlusDisk({ wrapped: true });
+  await open(file("mac.img", mac.img));
+  await until(`${idle} && document.querySelectorAll("#filelist tr").length > 1`);
+  assert.equal(await text("loss"), "");  // no map: nothing is known about losses
+  await click("#filelist button", "Café");
+  await click("#filelist button", "small");
+  await until(`document.getElementById("preview").textContent === "small file\\n"`);
+  assert.match(await text("fileinfo"), /TEXT/);
+  assert.equal(await run(`[...document.querySelectorAll("#filebox button")].some((b) => b.textContent === "Save resource fork")`), true);
+  assert.deepEqual(events, []);
+});
+
+test("a picture", async () => {
+  const pc = pcDisk(), gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+  gif.copy(pc.img, pc.data * 512);
+  await open(file("gif.img", pc.img));
+  await until(`${idle} && document.querySelectorAll("#filelist tr").length > 1`);
+  await click("#filelist button", "readme.txt");
+  await until(`document.querySelector("#preview img") && document.querySelector("#preview img").naturalWidth === 1`);
+  assert.deepEqual(events, []);
+});
+
+test("damage in free space only", async () => {
+  const pc = pcDisk();
+  await open(file("free.img", pc.img), file("free.map", mapWith(pc.img.length, pc.data + 500)));
+  await until(`${idle} && document.querySelectorAll("#filelist tr").length > 1`);
+  assert.match(await text("loss"), /No file is damaged.*free space/);
+});
+
 // SHOT=folder SHOT_FILES=a.img,a.img.map saves pictures of the page with real files, and the time taken.
 test("pictures", { skip: !process.env.SHOT }, async () => {
   const shot = async (name) => fs.writeFileSync(path.join(process.env.SHOT, name + ".png"),
@@ -166,6 +230,8 @@ test("pictures", { skip: !process.env.SHOT }, async () => {
   await shot("status");
   await run(`document.getElementById("byClass").click()`);
   console.log(await text("legend"));
+  if (process.env.SHOT_FILE) await click("#filelist button", process.env.SHOT_FILE);
+  await new Promise((r) => setTimeout(r, 300));
   await shot("contents");
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
   await new Promise((r) => setTimeout(r, 200));
