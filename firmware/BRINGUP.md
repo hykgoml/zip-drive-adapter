@@ -282,3 +282,15 @@ Needs an expendable disk with a bad spot, and someone who listens to the drive. 
 5. `python3 tools/zipimage.py bad.img --last-resort` tries each bad block once more. Note which sense codes come, and whether any damaged data is saved.
 
 If it says that the drive may be failing, stop and don't put in other disks.
+
+Result, 2026-12-29, firmware 0.8, Z100P2 J.03: steps 1, 2 and 4 pass; step 3 not finished. The disk is the one whose copy stopped at 35.4% before.
+
+| Run | Limit | Failed reads | Result |
+|---|---|---|---|
+| 1 | 3 | 3 | stopped as it should |
+| 2 | 10 | 10 | after 4 failures it was past the damage and copied to the end of the disk at 83 KB/s, then went back to the parts it had skipped |
+
+- 99.1% copied. All damage is in blocks 69504 to 71359: 896 blocks failed (in chunks), 832 not tried, 128 fine.
+- Sense codes: 4/E1/00 nine times, 3/11/80 twice, 3/11/00 and 3/16/00 once each. The last three kinds are standard codes for unreadable data, which fits damage on the disk.
+- The drive returned the right data in the check after every failure. Settings and spares (126 and 126) unchanged.
+- Going on would cost up to 1,728 failed reads. The area is in free space, so there is no file to save.

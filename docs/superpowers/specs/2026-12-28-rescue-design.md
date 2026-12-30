@@ -90,6 +90,8 @@ Result, 2026-12-28, firmware 0.7, Z100P2 J.03: pass with a healthy disk. Two com
 
 That other disk has a bad spot in blocks 69504 to 69567: the drive answers 4/E1/00 (hardware error, code specific to Iomega, meaning unknown) with a click, twice in the same place. Block 69504 alone reads fine. The drive then copied the healthy disk without an error, so the fault is in the disk. **So key 4 can mean a bad spot, not only a broken drive.** Its defect list is about 1,900 bytes long; the healthy disk's is 176. It is a good test disk for step 3.
 
+Step 3 on that disk, 2026-12-29: the damaged area is larger, blocks 69504 to 71359. Everything else was copied (99.1%). Details are in `firmware/BRINGUP.md`, "Bad spot check". Single blocks and `--last-resort` are still to be tried.
+
 Hardware check: image a healthy disk twice; both files must be identical, block 0 must match `read 0`, and `features` must be unchanged. Note the speed.
 
 ## Step 1: `rescue check [force]`
