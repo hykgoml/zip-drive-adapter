@@ -1,0 +1,1114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; base-uri 'none'; form-action 'none'">
+<title>ZipScope</title>
+<!-- Shows what is on a copied Zip disk. Spec: docs/superpowers/specs/2026-12-29-zipscope-design.md -->
+<style>
+:root {
+  color-scheme: light;
+  --page: #f4f4f2; --surface: #ffffff; --line: #dcdcd8; --ink: #191919; --ink2: #5c5c5c; --accent: #1b64be;
+  --copied: #257de0; --untried: #c9c9c5; --failed: #fbb315; --bad: #dc3c3d;
+  --empty: #e6e6e2; --text: #f47230; --other: #84b9f3; --dense: #1757ac; --missing: #9a9a96;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #101010; --surface: #191919; --line: #353535; --ink: #efefef; --ink2: #a8a8a8; --accent: #84b9f3;
+    --copied: #338ced; --untried: #4c4c4c; --failed: #fbb315; --bad: #dc3c3d;
+    --empty: #303030; --text: #e76624; --other: #84b9f3; --dense: #2370cd; --missing: #6c6c6c;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.45 system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 12px 20px; }
+h1 { font-size: 19px; margin: 0; }
+h2 { font-size: 15px; margin: 0; }
+#name { color: var(--ink2); overflow-wrap: anywhere; flex: 1; min-width: 0; }
+button, input { font: inherit; color: inherit; }
+button { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+button:hover:enabled { border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main { padding: 0 20px 28px; }
+#start { max-width: 620px; margin: 9vh auto; padding: 36px; text-align: center; background: var(--surface);
+  border: 2px dashed var(--line); border-radius: 10px; }
+#start h2 { font-size: 22px; }
+.dropping #start, .dropping .card { border-color: var(--accent); }
+.note { margin: 0 0 12px; padding: 9px 13px; background: var(--surface); border: 1px solid var(--line);
+  border-left: 4px solid var(--failed); border-radius: 6px; overflow-wrap: anywhere; }
+#error { border-left-color: var(--bad); }
+#totals { display: flex; flex-wrap: wrap; gap: 6px 34px; margin: 2px 0 14px; }
+#totals b { font-size: 23px; font-weight: 600; margin-right: 6px; }
+#totals span { color: var(--ink2); }
+#layout { display: grid; grid-template-columns: minmax(0, 1fr) 620px; gap: 16px; align-items: start; }
+@media (max-width: 1180px) { #layout { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 13px; margin-bottom: 16px; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.bar h2 { margin-right: auto; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 10px 0 0; padding: 0; list-style: none; font-size: 13px; color: var(--ink2); }
+.legend i, td i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 6px; }
+#mapbox { position: relative; }
+#map { display: block; width: 100%; image-rendering: pixelated; cursor: crosshair; }
+#ring { position: absolute; width: 15px; height: 15px; margin: -7px 0 0 -7px; border: 2px solid var(--ink);
+  outline: 1px solid var(--surface); border-radius: 50%; pointer-events: none; }
+#closeup { display: block; width: 100%; cursor: crosshair; }
+#tip { position: fixed; z-index: 1; pointer-events: none; background: var(--ink); color: var(--surface); font-size: 13px;
+  padding: 3px 8px; border-radius: 5px; max-width: 320px; }
+#goto { width: 6.5em; padding: 4px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+#hex { margin: 8px 0 0; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; overflow-x: auto; }
+#hex span { color: var(--ink2); }
+#what { margin: 0; color: var(--ink2); }
+.scroll { max-height: 300px; overflow: auto; }
+h3 { font-size: 15px; margin: 14px 0 0; overflow-wrap: anywhere; }
+#filebox p { margin: 0 0 8px; }
+#filebox p:empty { display: none; }
+#notes, #fileinfo { color: var(--ink2); }
+#where button, td button { border: 0; padding: 0; background: none; color: var(--accent); text-decoration: underline; text-align: left; overflow-wrap: anywhere; }
+#preview { margin: 0; max-height: 340px; overflow: auto; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#preview img { max-width: 100%; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); font-weight: 400; }
+th { color: var(--ink2); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ZipScope</h1>
+  <span id="name"></span>
+  <button id="open">Open image and map…</button>
+  <input id="files" type="file" multiple hidden>
+</header>
+<main>
+  <p class="note" id="error" role="alert" hidden></p>
+  <p class="note" id="warning" role="status" hidden></p>
+  <section id="start">
+    <h2>See what's on a Zip disk</h2>
+    <p>Drop a disk image here, together with its <b>.map</b> file if it has one. The map shows which blocks were copied and which are bad.</p>
+    <p>The files stay on this computer, and nothing in them is changed.</p>
+  </section>
+  <div id="view" hidden>
+    <div id="totals"></div>
+    <div id="layout">
+      <div>
+        <section class="card">
+          <div class="bar">
+            <h2>All blocks</h2>
+            <span id="progress" role="status"></span>
+            <button id="byStatus" aria-pressed="true">Copy status</button>
+            <button id="byClass" aria-pressed="false">Contents</button>
+          </div>
+          <div id="mapbox"><canvas id="map" aria-label="Map of all blocks. Use the close-up or the block number to choose one with the keyboard."></canvas><div id="ring"></div></div>
+          <ul class="legend" id="legend"></ul>
+        </section>
+        <section class="card" id="filebox">
+          <div class="bar"><h2>Files</h2><button id="all" hidden>Show all blocks</button><button id="onlyDamaged" aria-pressed="false" hidden></button></div>
+          <p id="loss"></p>
+          <p id="notes"></p>
+          <nav id="where" aria-label="Folder"></nav>
+          <div class="scroll" id="filelist"></div>
+          <div id="file" hidden>
+            <h3 id="filename"></h3>
+            <p id="fileinfo"></p>
+            <div class="bar" id="save"></div>
+            <pre id="preview" tabindex="0" aria-label="Preview"></pre>
+          </div>
+        </section>
+        <section class="card" id="problems">
+          <div class="bar"><h2>Not copied</h2></div>
+          <div class="scroll" id="listbox"></div>
+        </section>
+      </div>
+      <div>
+        <section class="card">
+          <div class="bar"><h2>Close-up</h2><span id="range"></span></div>
+          <canvas id="closeup" tabindex="0" role="application" aria-label="Close-up. Arrow keys move to other blocks." aria-describedby="what"></canvas>
+        </section>
+        <section class="card">
+          <div class="bar"><h2 id="title"></h2><label>Go to block <input id="goto" inputmode="numeric" autocomplete="off"></label></div>
+          <p id="what" role="status"></p>
+          <pre id="hex" tabindex="0" aria-label="Bytes of the block"></pre>
+        </section>
+      </div>
+    </div>
+  </div>
+</main>
+<div id="tip" hidden></div>
+
+<script id="core">
+"use strict";
+// Everything that doesn't touch the page. Tested by test_zipscope.js.
+const ZipCore = (() => {
+  const BLOCK = 512, PER_ROW = 32, WINDOW = 512, MAX_BLOCKS = 2 ** 21;
+  // In order: a block with several statuses gets the highest.
+  const STATUS = { copied: 0, untried: 1, failed: 2, bad: 3, damaged: 4 };
+  const CLASS = { unknown: 0, empty: 1, text: 2, other: 3, dense: 4, missing: 5 };
+  const SYMBOL = { "+": STATUS.copied, "?": STATUS.untried, "*": STATUS.failed, "/": STATUS.failed, "-": STATUS.bad };
+
+  /** Reads a ddrescue map, with zipimage.py's notes. The serial number is left out on purpose. */
+  function parseMap(text) {
+    const wrong = (why) => new Error(`this is not a usable map file (${why})`);
+    const number = (s) => {
+      const n = /^(0x[0-9a-f]+|\d+)$/i.test(s) ? Number(s) : NaN;
+      if (!Number.isSafeInteger(n)) throw wrong(`"${s}" is not a number`);
+      return n;
+    };
+    const notes = {}, rows = [];
+    for (const line of text.split(/\r?\n/)) {
+      const note = /^# zip (\w+):(.*)/.exec(line);
+      if (note) notes[note[1]] = note[2].trim();
+      else if (line.trim() && !line.startsWith("#")) rows.push(line.trim().split(/\s+/));
+    }
+    const words = (key) => (notes[key] || "").split(/\s+/).filter(Boolean);
+    const areas = [];
+    let end = 0;
+    for (const row of rows.slice(1)) {  // the first row is ddrescue's current position
+      if (row.length !== 3 || !(row[2] in SYMBOL)) throw wrong(`line "${row.join(" ")}"`);
+      const pos = number(row[0]), size = number(row[1]);
+      if (pos !== end || !size) throw wrong(`area at ${row[0]}`);
+      areas.push({ pos, size, status: SYMBOL[row[2]] });
+      end = pos + size;
+    }
+    if (!areas.length) throw wrong("no areas");
+    const open = words("unconfirmed");
+    if (open.length && open.length !== 3) throw wrong("unconfirmed read");
+    return {
+      size: end, areas, image: notes.image || "", damaged: words("damaged").map(number),
+      unconfirmed: open.length ? { pos: number(open[0]), size: number(open[1]) } : null,
+    };
+  }
+
+  function looksLikeMap(bytes) {
+    const text = new TextDecoder("latin1").decode(bytes.subarray(0, 2048));
+    return /^# Mapfile\./.test(text) || /^0x[0-9a-f]+\s+[?*\/+-](\s+\d+)?\s*(\n|$)/i.test(text);
+  }
+
+  function countBlocks(imageSize, map) {
+    const n = Math.ceil(Math.max(imageSize, map ? map.size : 0) / BLOCK);
+    if (!n) throw new Error("the image is empty");
+    if (n > MAX_BLOCKS) throw new Error("the image is too large (more than 1 GB)");
+    return n;
+  }
+
+  function blockStatuses(map, n) {
+    const out = new Uint8Array(n);
+    const mark = (pos, size, status) => {
+      const end = Math.min(n, Math.ceil((pos + size) / BLOCK));
+      for (let b = Math.floor(pos / BLOCK); b < end; b++) if (out[b] < status) out[b] = status;
+    };
+    for (const a of map.areas) mark(a.pos, a.size, a.status);
+    out.fill(STATUS.untried, Math.min(n, Math.ceil(map.size / BLOCK)));
+    if (map.unconfirmed) mark(map.unconfirmed.pos, map.unconfirmed.size, STATUS.failed);
+    for (const b of map.damaged) if (out[b] === STATUS.bad) out[b] = STATUS.damaged;
+    return out;
+  }
+
+  /** What doesn't fit together, for the person to judge. */
+  function mismatches(map, name, imageSize) {
+    const out = [];
+    const copied = map.areas.reduce((end, a) => (a.status === STATUS.copied ? a.pos + a.size : end), 0);
+    if (map.image && map.image !== name) out.push(`This map was made for the image "${map.image}", not for "${name}".`);
+    if (imageSize < copied) out.push("The image is shorter than the map says. It may not be complete.");
+    if (imageSize > map.size) out.push("The map describes a smaller disk than this image.");
+    return out;
+  }
+
+  const bins = new Uint16Array(256);
+  function classify(bytes) {
+    bins.fill(0);
+    for (const b of bytes) bins[b]++;
+    const n = bytes.length;
+    let text = bins[9] + bins[10] + bins[13], bits = 0;
+    for (let v = 32; v < 127; v++) text += bins[v];
+    for (const c of bins) {
+      if (c === n) return CLASS.empty;
+      if (c) bits -= (c / n) * Math.log2(c / n);
+    }
+    if (text >= 0.9 * n) return CLASS.text;
+    return bits >= 7 - 1e-9 ? CLASS.dense : CLASS.other;
+  }
+
+  /** Classes for the blocks in data, which starts at block first. statuses is null without a map. */
+  function classifyInto(classes, statuses, first, data) {
+    for (let at = 0, b = first; at < data.length && b < classes.length; at += BLOCK, b++) {
+      classes[b] = statuses && statuses[b] !== STATUS.copied ? CLASS.missing : classify(data.subarray(at, at + BLOCK));
+    }
+  }
+
+  function problems(statuses) {
+    const out = [];
+    statuses.forEach((status, b) => {
+      const last = out[out.length - 1];
+      if (status === STATUS.copied) return;
+      if (last && last.last === b - 1 && last.status === status) last.last = b;
+      else out.push({ first: b, last: b, status });
+    });
+    return out;
+  }
+
+  function counts(values, kinds) {
+    const out = new Array(kinds).fill(0);
+    for (const v of values) out[v]++;
+    return out;
+  }
+
+  function percent(part, all) {  // 100% only when complete, 0% only when nothing is there
+    if (!part || part === all) return part ? "100%" : "0%";
+    return Math.max(0.1, Math.floor(part * 1000 / all) / 10).toFixed(1) + "%";
+  }
+
+  function size(blocks) {
+    const n = blocks * BLOCK;
+    return n < 1000 ? `${n} bytes` : n < 1e6 ? `${Math.round(n / 1e3)} KB` : `${(n / 1e6).toFixed(1)} MB`;
+  }
+
+  function hexLines(bytes) {
+    const out = [];
+    for (let at = 0; at < bytes.length; at += 16) {
+      const row = [...bytes.subarray(at, at + 16)];
+      const hex = row.map((b) => b.toString(16).toUpperCase().padStart(2, "0"));
+      out.push({
+        offset: at.toString(16).toUpperCase().padStart(3, "0"),
+        hex: hex.slice(0, 8).join(" ") + (hex.length > 8 ? "  " + hex.slice(8).join(" ") : ""),
+        text: row.map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : ".")).join(""),
+      });
+    }
+    return out;
+  }
+
+  /** First block of the close-up: whole rows, the chosen block near the middle. */
+  function windowStart(block, n) {
+    const rows = Math.ceil(n / PER_ROW), shown = WINDOW / PER_ROW;
+    const row = Math.floor(block / PER_ROW) - shown / 2;
+    return Math.max(0, Math.min(row, rows - shown)) * PER_ROW;
+  }
+
+  return { BLOCK, PER_ROW, WINDOW, STATUS, CLASS, parseMap, looksLikeMap, countBlocks, blockStatuses, mismatches,
+    classify, classifyInto, problems, counts, percent, size, hexLines, windowStart };
+})();
+</script>
+
+<script id="files">
+"use strict";
+// Finds the files on PC (FAT12, FAT16) and Mac (HFS, HFS+) disks. Doesn't touch the page. Tested by test_zipscope_files.js.
+// Disks may be damaged or made to cause trouble: every number read from them is checked before use.
+const ZipFiles = (() => {
+  const { BLOCK, STATUS } = ZipCore;
+  const OWNER = { none: -1, free: -2, system: -3 };  // otherwise an index into entries
+  const MOST_ENTRIES = 200000;
+  const CP437 = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0";
+  const macRoman = new TextDecoder("macintosh");
+  const view = (bytes) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const isoDate = (ms) => (Number.isFinite(ms) && ms > Date.UTC(1975) && ms < Date.UTC(2100) ? new Date(ms).toISOString().slice(0, 10) : "");
+  const macDate = (seconds) => isoDate((seconds - 2082844800) * 1000);
+  // Control characters, and those that make text run backwards.
+  const printable = (name) => name.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "-");
+  const saveName = (name) => {
+    const safe = printable(name).replace(/[\/\\:]/g, "-");
+    return /^\.*$/.test(safe) ? "file" : safe;
+  };
+
+  async function open(source, statuses, n) {
+    const blocks = Math.min(n, Math.ceil(source.size / BLOCK));  // that the image holds
+    const owners = new Int32Array(n).fill(OWNER.none);
+    const disk = { volumes: [], entries: [], owners, notes: [] };
+    const missing = (b) => b >= blocks || Boolean(statuses && statuses[b] !== STATUS.copied);
+    const note = (text) => { if (!disk.notes.includes(text) && disk.notes.length < 50) disk.notes.push(text); };
+
+    /** Blocks as bytes. Those that are missing are zeros. */
+    async function load(first, count) {
+      const out = new Uint8Array(count * BLOCK);
+      if (first < blocks) out.set((await source.read(first * BLOCK, Math.min(count, blocks - first) * BLOCK)).subarray(0, out.length));
+      if (statuses) for (let i = 0; i < count; i++) if (missing(first + i)) out.fill(0, i * BLOCK, (i + 1) * BLOCK);
+      return out;
+    }
+
+    const own = (first, count, who) => owners.fill(who, Math.max(0, first), Math.max(0, Math.min(n, first + count)));
+
+    /** Pieces [first, count] in units of `per` blocks from block `base`, as block runs inside the volume. */
+    function toRuns(pieces, base, per, units) {
+      const runs = [];
+      for (const [first, count] of pieces) {
+        if (!count) break;
+        if (first + count > units) break;  // nonsense: what follows can't be trusted
+        const start = base + first * per, last = runs[runs.length - 1];
+        if (last && last[0] + last[1] === start) last[1] += count * per;
+        else runs.push([start, count * per]);
+      }
+      return runs;
+    }
+    const covered = (fork) => fork.runs.reduce((sum, [, count]) => sum + count, 0) * BLOCK;
+
+    async function read(fork, pos, size) {
+      const end = Math.min(fork.size, covered(fork), pos + size), out = new Uint8Array(Math.max(0, end - pos));
+      let at = 0;  // of this run in the file
+      for (const [first, count] of fork.runs) {
+        const from = Math.max(pos, at), to = Math.min(end, at + count * BLOCK);
+        if (from < to) {
+          const skip = Math.floor((from - at) / BLOCK), part = await load(first + skip, Math.ceil((to - at) / BLOCK) - skip);
+          out.set(part.subarray(from - at - skip * BLOCK, to - at - skip * BLOCK), from - pos);
+        }
+        at += count * BLOCK;
+      }
+      return out;
+    }
+
+    function* blocksOf(fork) {  // up to the end of the data
+      let left = Math.ceil(fork.size / BLOCK);
+      for (const [first, count] of fork.runs) for (let b = first; b < first + count && left > 0; b++, left--) yield b;
+    }
+
+    const forks = (e) => [e.data, e.resource].filter(Boolean);
+    function damage(e) {
+      const out = { blocks: 0, unknown: 0 };
+      if (e.folder) return out;
+      for (const fork of forks(e)) {
+        for (const b of blocksOf(fork)) if (missing(b)) out.blocks++;
+        out.unknown += Math.max(0, fork.size - covered(fork));
+      }
+      return out;
+    }
+
+    function add(entry) {
+      if (disk.entries.length >= MOST_ENTRIES) { note("There are too many files to show them all."); return null; }
+      entry.index = disk.entries.length;
+      entry.name = printable(entry.name);
+      disk.entries.push(entry);
+      if (!entry.folder) for (const fork of forks(entry)) for (const [first, count] of fork.runs) own(first, count, entry.index);
+      return entry;
+    }
+
+    function path(e) {
+      const names = [], seen = new Set();
+      for (; e && !seen.has(e); e = e.parent) { seen.add(e); names.unshift(e.name.replaceAll("/", ":")); }
+      return names.join("/");
+    }
+
+    // ---- PC: FAT12 and FAT16
+
+    function fatHeader(b) {
+      const v = view(b), per = b[13], fats = b[16], size = v.getUint16(22, true), rootEntries = v.getUint16(17, true);
+      if (v.getUint16(11, true) !== BLOCK || !per || per & (per - 1) || !v.getUint16(14, true) || fats < 1 || fats > 2) return null;
+      const total = v.getUint16(19, true) || v.getUint32(32, true);
+      if (!size) return total ? { fat32: true } : null;
+      const root = v.getUint16(14, true) + fats * size, rootBlocks = Math.ceil(rootEntries * 32 / BLOCK), data = root + rootBlocks;
+      const clusters = Math.floor((total - data) / per);
+      if (!rootEntries || clusters < 1 || clusters >= 65525) return null;
+      return { per, fats, size, first: v.getUint16(14, true), root, rootBlocks, data, clusters, bits: clusters < 4085 ? 12 : 16 };
+    }
+
+    async function fat(start, h) {
+      const base = start + h.data - 2 * h.per, units = h.clusters + 2;  // clusters are counted from 2
+      const table = await load(start + h.first, h.size), lost = new Uint8Array(h.size);
+      for (let i = 0; i < h.size; i++) {
+        if (!missing(start + h.first + i)) continue;
+        const other = start + h.first + h.size + i;
+        if (h.fats === 2 && !missing(other)) table.set(await load(other, 1), i * BLOCK);
+        else { lost[i] = 1; note("Part of the file allocation table can't be read, so the ends of some files are unknown."); }
+      }
+      const next = (c) => {  // null: can't be read
+        const at = h.bits === 16 ? c * 2 : c + (c >> 1);
+        if (at + 1 >= table.length || lost[at >> 9] || lost[at + 1 >> 9]) return null;
+        const v = table[at] | table[at + 1] << 8;
+        return h.bits === 16 ? v : c & 1 ? v >> 4 : v & 0xFFF;
+      };
+      const chain = (c) => {
+        const out = [], seen = new Set();
+        while (c >= 2 && c < units && !seen.has(c)) { seen.add(c); out.push([c, 1]); c = next(c); }
+        return toRuns(out, base, h.per, units);
+      };
+      own(start, h.data, OWNER.system);
+      for (let c = 2; c < units; c++) if (next(c) === 0) own(base + c * h.per, h.per, OWNER.free);
+      const volume = { kind: `FAT${h.bits}`, name: "", start };
+      disk.volumes.push(volume);
+
+      const text = (bytes) => String.fromCodePoint(...Array.from(bytes, (b) => (b < 128 ? b : CP437.codePointAt(b - 128)))).trimEnd();
+      const seen = new Set();  // first clusters of folders
+      const todo = [{ parent: null, runs: [[start + h.root, h.rootBlocks]] }];
+      while (todo.length) {
+        const { parent, runs } = todo.shift();
+        if (runs.some(([first, count]) => { for (let b = first; b < first + count; b++) if (missing(b)) return true; return false; })) {
+          note(`The folder "${parent ? path(parent) : "main folder"}" can't be read completely, so files may be missing from the list.`);
+        }
+        const list = await read({ size: Infinity, runs }, 0, Infinity);
+        let long = [], sum = -1;
+        for (let at = 0; at < list.length; at += 32) {
+          const e = list.subarray(at, at + 32), v = view(e);
+          if (e[0] === 0) {
+            if (missing(blockAt(runs, at))) { at = (Math.floor(at / BLOCK) + 1) * BLOCK - 32; long = []; continue; }
+            break;
+          }
+          if (e[0] === 0xE5) { long = []; continue; }
+          if (e[11] === 15) {
+            if (e[0] & 0x40) { long = []; sum = e[13]; }
+            const part = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30].map((o) => v.getUint16(o, true));
+            if (e[13] === sum) long.unshift(...part);
+            continue;
+          }
+          let check = 0;
+          for (let i = 0; i < 11; i++) check = ((check & 1) << 7) + (check >> 1) + e[i] & 255;
+          const end = long.indexOf(0);
+          const longName = check === sum && long.length ? String.fromCharCode(...(end < 0 ? long : long.slice(0, end))) : "";
+          long = []; sum = -1;
+          if (e[11] & 8) { if (!parent && !volume.name) volume.name = printable(text(e.subarray(0, 11))); continue; }
+          if (e[0] === 0x2E) continue;  // . and ..
+          const raw = Uint8Array.from(e.subarray(0, 11));
+          if (raw[0] === 5) raw[0] = 0xE5;
+          const name = text(raw.subarray(0, 8)), extension = text(raw.subarray(8));
+          const short = (e[12] & 8 ? name.toLowerCase() : name) + (extension ? "." + (e[12] & 16 ? extension.toLowerCase() : extension) : "");
+          const day = v.getUint16(24, true), cluster = v.getUint16(26, true), folder = Boolean(e[11] & 16);
+          const entryRuns = cluster ? chain(cluster) : [];
+          const entry = add({ parent, volume, folder, name: longName || short, type: "", creator: "",
+            date: day ? isoDate(Date.UTC(1980 + (day >> 9), (day >> 5 & 15) - 1, day & 31)) : "",
+            data: folder ? null : { size: v.getUint32(28, true), runs: entryRuns }, resource: null });
+          if (!entry) return;
+          if (folder && !seen.has(cluster)) {
+            seen.add(cluster);
+            for (const [first, count] of entryRuns) own(first, count, entry.index);
+            todo.push({ parent: entry, runs: entryRuns });
+          }
+        }
+      }
+    }
+    function blockAt(runs, pos) {
+      let b = Math.floor(pos / BLOCK);
+      for (const [first, count] of runs) { if (b < count) return first + b; b -= count; }
+      return Infinity;
+    }
+
+    // ---- Mac: HFS and HFS+
+
+    /** The records in the leaves of a B-tree file. */
+    async function records(fork, plus, what) {
+      const all = await read(fork, 0, Infinity), v = view(all), where = [...blocksOf(fork)], out = [];
+      const warn = () => note(`Part of the disk's ${what} can't be read, so some may be missing.`);
+      const good = (from, size) => {
+        for (let b = Math.floor(from / BLOCK); b * BLOCK < from + size; b++) if (b >= where.length || missing(where[b])) return false;
+        return true;
+      };
+      let nodeSize = plus ? 4096 : 512, node = 0, scan = true;
+      if (all.length >= BLOCK && good(0, BLOCK) && all[8] === 1) {
+        const size = v.getUint16(32);
+        if (size >= 512 && size <= 32768 && !(size & (size - 1))) { nodeSize = size; node = v.getUint32(24); scan = false; }
+      }
+      const seen = new Set(), usable = (k) => {
+        const at = k * nodeSize;
+        return at + nodeSize <= all.length && good(at, nodeSize) && all[at + 8] === 0xFF && all[at + 9] === 1;
+      };
+      const take = (k) => {
+        seen.add(k);
+        const at = k * nodeSize, count = v.getUint16(at + 10), offset = (i) => v.getUint16(at + nodeSize - 2 * (i + 1));
+        for (let i = 0; i < count && 2 * (i + 2) < nodeSize; i++) {
+          const from = offset(i), to = offset(i + 1);
+          if (from < 14 || to <= from || to > nodeSize - 2 * (count + 1)) { warn(); break; }
+          const r = all.subarray(at + from, at + to), keySize = plus ? 2 + (r[0] << 8 | r[1]) : 1 + r[0], start = keySize + (keySize & 1);
+          if (start < r.length) out.push({ key: r.subarray(0, keySize), data: r.subarray(start) });
+        }
+      };
+      while (node && !scan) {
+        if (seen.has(node) || !usable(node)) scan = true;
+        else { take(node); node = v.getUint32(node * nodeSize); }
+      }
+      if (scan && all.length) {  // links are broken: look at every node
+        warn();
+        for (let k = 1; (k + 1) * nodeSize <= all.length; k++) if (!seen.has(k) && usable(k)) take(k);
+      }
+      return out;
+    }
+
+    /** volume: base, per, units, plus, and the forks of the two trees. */
+    async function mac(volume, trees) {
+      const { base, per, units, plus } = volume;
+      const extents = (v, at, count) => Array.from({ length: count }, (_, i) =>
+        (plus ? [v.getUint32(at + 8 * i), v.getUint32(at + 8 * i + 4)] : [v.getUint16(at + 4 * i), v.getUint16(at + 4 * i + 2)]));
+      const more = new Map();  // "file/fork" -> [[first unit in the fork, pieces]]
+      for (const { key, data } of await records(trees.extents, plus, "list of pieces of files")) {
+        if (key.length < (plus ? 12 : 8) || data.length < (plus ? 64 : 12)) continue;
+        const k = view(key), id = `${k.getUint32(plus ? 4 : 2)}/${key[plus ? 2 : 1]}`;
+        if (!more.has(id)) more.set(id, []);
+        more.get(id).push([plus ? k.getUint32(8) : k.getUint16(6), extents(view(data), 0, plus ? 8 : 3)]);
+      }
+      const complete = (id, kind, size, pieces) => {
+        const count = (list) => list.reduce((sum, [, c]) => sum + c, 0);
+        pieces = pieces.filter(([, c]) => c);
+        for (const [first, list] of (more.get(`${id}/${kind}`) || []).sort((a, b) => a[0] - b[0])) {
+          if (first !== count(pieces)) break;  // a part between is missing
+          pieces.push(...list.filter(([, c]) => c));
+        }
+        return { size, runs: toRuns(pieces, base, per, units) };
+      };
+
+      const folders = new Map(), waiting = [], ids = new Set();
+      for (const { key, data } of await records(trees.catalog, plus, "list of files")) {
+        const k = view(key), v = view(data), type = plus ? (data.length > 1 ? v.getUint16(0) : 0) : data[0];
+        if ((type !== 1 && type !== 2) || key.length < (plus ? 8 : 7) || data.length < (plus ? [88, 248] : [70, 102])[type - 1]) continue;
+        const parent = k.getUint32(2);
+        const name = plus ? String.fromCharCode(...Array.from({ length: Math.min(k.getUint16(6), (key.length - 8) >> 1) }, (_, i) => k.getUint16(8 + 2 * i))).normalize("NFC")
+          : macRoman.decode(key.subarray(7, 7 + key[6]));
+        const id = v.getUint32(type === 2 && !plus ? 20 : plus ? 8 : 6);
+        if (type === 1 && parent === 1) { volume.name = printable(name); continue; }
+        if (ids.has(id)) continue;
+        ids.add(id);
+        const code = (at) => printable(macRoman.decode(data.subarray(at, at + 4))).trim();
+        const e = { parent: null, volume, folder: type === 1, name, type: "", creator: "", data: null, resource: null };
+        if (type === 1) e.date = macDate(v.getUint32(plus ? 16 : 14));
+        else {
+          e.type = code(plus ? 48 : 4); e.creator = code(plus ? 52 : 8);
+          e.date = macDate(v.getUint32(plus ? 16 : 48));
+          const size = (at) => (plus ? v.getUint32(at) * 2 ** 32 + v.getUint32(at + 4) : v.getUint32(at));
+          e.data = complete(id, 0, size(plus ? 88 : 26), extents(v, plus ? 104 : 74, plus ? 8 : 3));
+          e.resource = complete(id, 255, size(plus ? 168 : 36), extents(v, plus ? 184 : 86, plus ? 8 : 3));
+          if (!e.resource.size) e.resource = null;
+        }
+        if (!add(e)) break;
+        if (type === 1) folders.set(id, e);
+        waiting.push([e, parent]);
+      }
+      let lost = null;
+      for (const [e, parent] of waiting) {
+        if (parent === 2) continue;
+        e.parent = folders.get(parent) || (lost = lost || add({ parent: null, volume, folder: true, name: "(folder not found)", type: "", creator: "", date: "", data: null, resource: null }));
+      }
+      // A folder inside itself would never be shown.
+      for (const e of folders.values()) {
+        const seen = new Set();
+        let top = e;
+        while (top && !seen.has(top)) { seen.add(top); top = top.parent; }
+        if (top) top.parent = null;
+      }
+    }
+
+    function markFree(bitmap, lost, { base, per, units }) {  // a 1 bit: in use
+      for (let u = 0; u < units && u >> 3 < bitmap.length; u++) {
+        if (!lost(u >> 12) && !(bitmap[u >> 3] & 0x80 >> (u & 7))) own(base + u * per, per, OWNER.free);
+      }
+    }
+
+    async function hfs(start, h) {
+      const v = view(h), per = v.getUint32(20) / BLOCK, first = v.getUint16(28), units = v.getUint16(18);
+      if (!Number.isInteger(per) || per < 1 || !units) return false;
+      if (v.getUint16(124) === 0x482B) {  // an HFS+ volume inside
+        const inner = start + first + v.getUint16(126) * per, header = (await load(inner + 2, 1));
+        own(start, first + units * per, OWNER.system);
+        if (await hfsPlus(inner, header)) return true;
+        note("The HFS+ volume in this disk's HFS volume can't be read.");
+        return true;
+      }
+      const volume = { kind: "HFS", name: printable(macRoman.decode(h.subarray(37, 37 + Math.min(27, h[36])))), start, plus: false, base: start + first, per, units };
+      const tree = (at) => ({ size: v.getUint32(at), runs: toRuns([0, 4, 8].map((i) => [v.getUint16(at + 4 + i), v.getUint16(at + 6 + i)]), volume.base, per, units) });
+      disk.volumes.push(volume);
+      own(start, first, OWNER.system);
+      const bits = start + v.getUint16(14), size = Math.ceil(units / 8 / BLOCK);
+      markFree(await load(bits, size), (i) => missing(bits + i), volume);
+      await macWith(volume, { extents: tree(130), catalog: tree(146) });
+      return true;
+    }
+
+    async function hfsPlus(start, h) {
+      const v = view(h), sign = v.getUint16(0), per = v.getUint32(40) / BLOCK, units = v.getUint32(44);
+      if ((sign !== 0x482B && sign !== 0x4858) || !Number.isInteger(per) || per < 1 || !units || units > n) return false;
+      const volume = { kind: "HFS+", name: "", start, plus: true, base: start, per, units };
+      const special = (at) => ({ size: v.getUint32(at) * 2 ** 32 + v.getUint32(at + 4),
+        runs: toRuns(Array.from({ length: 8 }, (_, i) => [v.getUint32(at + 16 + 8 * i), v.getUint32(at + 20 + 8 * i)]), start, per, units) });
+      disk.volumes.push(volume);
+      own(start, units * per, OWNER.none);
+      const bitmap = special(112), where = [...blocksOf(bitmap)];
+      markFree(await read(bitmap, 0, Infinity), (i) => missing(where[i]), volume);
+      own(start, 3, OWNER.system);
+      for (const at of [112, 352, 432]) for (const [first, count] of special(at).runs) own(first, count, OWNER.system);
+      await macWith(volume, { extents: special(192), catalog: special(272) });
+      return true;
+    }
+
+    async function macWith(volume, trees) {
+      await mac(volume, trees);
+      for (const t of [trees.extents, trees.catalog]) for (const [first, count] of t.runs) own(first, count, OWNER.system);
+    }
+
+    // ---- where the volumes are
+
+    async function volumeAt(start) {
+      if (start + 3 > blocks) return false;
+      const head = await load(start, 3), sign = head[1024] << 8 | head[1025];
+      if (sign === 0x4244 && await hfs(start, head.subarray(1024))) return true;
+      if ((sign === 0x482B || sign === 0x4858) && await hfsPlus(start, head.subarray(1024))) return true;
+      const h = fatHeader(head);
+      if (!h) return false;
+      if (h.fat32) { note("This disk uses FAT32, which ZipScope can't read yet."); return false; }
+      await fat(start, h);
+      return true;
+    }
+
+    const table = await load(0, Math.min(64, n)), v = view(table), starts = [];
+    let first = 0;  // of the first volume: what is before it belongs to the partition table
+    if (table[0] === 0x45 && table[1] === 0x52) {
+      for (let i = 1; i < 64 && (i + 1) * BLOCK <= table.length; i++) {
+        const at = i * BLOCK;
+        if (table[at] !== 0x50 || table[at + 1] !== 0x4D) continue;
+        if (!/^Apple_(partition_map|Free|Driver)/.test(macRoman.decode(table.subarray(at + 48, at + 80)))) starts.push(v.getUint32(at + 8));
+      }
+    } else if (!fatHeader(table) && table[510] === 0x55 && table[511] === 0xAA) {
+      for (let at = 446; at < 510; at += 16) if (table[at + 4]) starts.push(v.getUint32(at + 8, true));
+    }
+    for (const start of new Set(starts)) if (start && await volumeAt(start)) first = Math.min(first || start, start);
+    if (!disk.volumes.length && !await volumeAt(0)) {
+      for (const start of [32, 64, 96]) {  // where Zip disks usually have their volume
+        if (await volumeAt(start)) { first = start; note("The partition table can't be read, so the volume was found by trying the usual places."); break; }
+      }
+    }
+    for (let b = 0; b < first; b++) if (table.subarray(b * BLOCK, (b + 1) * BLOCK).some(Boolean) || missing(b)) owners[b] = OWNER.system;
+    if (!disk.volumes.length) note("ZipScope found no files: this is not a PC (FAT) or Mac (HFS, HFS+) disk, or its first blocks are damaged.");
+
+    /** Where the blocks that were not copied are. */
+    function lost() {
+      const out = { files: 0, free: 0, system: 0, none: 0 };
+      let inFiles = 0;
+      for (let b = 0; b < n; b++) {
+        if (!missing(b)) continue;
+        const who = owners[b];
+        if (who >= 0 && !disk.entries[who].folder) inFiles++;
+        else out[who === OWNER.free ? "free" : who === OWNER.none ? "none" : "system"]++;
+      }
+      for (const e of disk.entries) out.files += damage(e).blocks;
+      out.free += Math.max(0, inFiles - out.files);  // after the end of a file's data
+      return out;
+    }
+    return Object.assign(disk, { read, damage, path, lost });
+  }
+
+  return { OWNER, open, saveName };
+})();
+</script>
+
+<script id="page">
+"use strict";
+(() => {
+  const C = ZipCore, { STATUS, CLASS, BLOCK } = C;
+  const $ = (id) => document.getElementById(id);
+  const MAP_WIDTH = 512, READ = 2 ** 20;
+  const STATUSES = [  // color, legend, one block, symbol; by STATUS
+    ["--copied", "copied", "Copied.", ""],
+    ["--untried", "not tried yet", "Not tried yet.", "?"],
+    ["--failed", "failed, not narrowed down", "In an area that failed to read as a whole. This block itself may be fine.", "!"],
+    ["--bad", "bad", "Bad block: it could not be read.", "×"],
+    ["--bad", "bad, damaged data saved", "Bad block. The drive returned these bytes, but some of them are wrong.", "~"],
+  ];
+  const CLASSES = [  // by CLASS
+    ["--surface", "not analyzed", "", ""],
+    ["--empty", "empty", "Empty: all bytes are the same.", ""],
+    ["--text", "text", "Text.", "T"],
+    ["--other", "other data", "Data.", ""],
+    ["--dense", "dense data (compressed, pictures, sound)", "Dense data: compressed, or a picture or sound.", "D"],
+    ["--missing", "not copied", "", "?"],
+  ];
+
+  /** Where the blocks come from. A Wi-Fi version can offer the same three things. */
+  const fileSource = (file) => ({
+    name: file.name, size: file.size,
+    read: async (pos, size) => new Uint8Array(await file.slice(pos, pos + size).arrayBuffer()),
+  });
+
+  let source = null, map = null, n = 0, statuses = null, classes = null, chosen = 0, byStatus = true;
+  let disk = null, folder = null, file = null, onlyDamaged = false, pictureUrl = "";
+  let opening = 0, showing = 0;  // to drop the results of outdated reads
+
+  const el = (tag, text) => {
+    const e = document.createElement(tag);
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+  const note = (id, text) => { $(id).textContent = text; $(id).hidden = !text; };
+  const color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const kinds = () => (byStatus ? STATUSES : CLASSES);
+  const values = () => (byStatus ? statuses : classes);
+  const number = (x) => x.toLocaleString("en-US");
+  const swatch = (name) => { const i = el("i"); i.style.background = `var(${name})`; return i; };
+
+  // ---- opening files
+
+  async function open(files) {
+    const mine = ++opening;
+    note("error", "");
+    try {
+      let newSource = null, newMap = null;
+      for (const file of files) {
+        if (C.looksLikeMap(new Uint8Array(await file.slice(0, 2048).arrayBuffer()))) {
+          if (newMap) throw new Error("open one map at a time");
+          if (file.size > 2 ** 25) throw new Error("the map file is too large");
+          newMap = C.parseMap(await file.text());
+        } else {
+          if (newSource) throw new Error(/\.map$/i.test(file.name) || /\.map$/i.test(newSource.name)
+            ? "the .map file is not a usable map file" : "open one image at a time");
+          newSource = fileSource(file);
+        }
+      }
+      if (mine !== opening) return;
+      if (!newSource && !newMap) return;
+      if (!newSource) newSource = source;  // a map for the image that is already open
+      const blocks = C.countBlocks(newSource ? newSource.size : 0, newMap);
+      source = newSource; map = newMap; n = blocks;
+    } catch (e) {
+      if (mine === opening) note("error", `Can't open that: ${e.message}.`);
+      return;
+    }
+    statuses = map ? C.blockStatuses(map, n) : null;
+    disk = folder = file = null;
+    onlyDamaged = false;
+    classes = new Uint8Array(n);
+    byStatus = Boolean(map);
+    const list = statuses ? C.problems(statuses) : [];
+    chosen = (list.find((p) => p.status !== STATUS.untried) || { first: 0 }).first;
+    $("name").textContent = `${source ? source.name : "map only"} · ${number(n)} blocks, ${C.size(n)}`;
+    note("warning", !source ? "Only the map is open. Open the image too, to see what is in the blocks."
+      : map ? C.mismatches(map, source.name, source.size).join(" ") : "");
+    $("start").hidden = true;
+    $("view").hidden = false;
+    showTotals();
+    showProblems(list);
+    show();
+    showFiles();
+    if (source) { findFiles(mine); analyze(mine); }
+  }
+
+  async function analyze(mine) {
+    const from = source;
+    let painted = performance.now();
+    $("progress").textContent = "analyzing";
+    try {
+      for (let pos = 0; pos < from.size; pos += READ) {
+        const data = await from.read(pos, READ);
+        if (mine !== opening) return;
+        C.classifyInto(classes, statuses, pos / BLOCK, data);
+        if (performance.now() - painted > 150) {
+          painted = performance.now();
+          $("progress").textContent = `analyzing, ${Math.floor(pos * 100 / from.size)}%`;
+          if (!byStatus) paint();
+        }
+      }
+    } catch (e) {
+      if (mine === opening) { $("progress").textContent = ""; unreadable(); }
+      return;
+    }
+    if (statuses) statuses.forEach((s, b) => { if (s !== STATUS.copied) classes[b] = CLASS.missing; });  // past the image's end
+    $("progress").textContent = "";
+    paint();
+    describe();
+  }
+
+  // ---- files
+
+  async function findFiles(mine) {
+    let found;
+    try {
+      found = await ZipFiles.open(source, statuses, n);
+    } catch (e) {
+      if (mine === opening) unreadable();
+      return;
+    }
+    if (mine !== opening) return;
+    disk = found;
+    for (const e of disk.entries) e.damage = disk.damage(e);
+    disk.damaged = disk.entries.filter((e) => e.damage.blocks || e.damage.unknown);
+    const l = disk.lost(), some = (k, what) => (k ? [`${number(k)} ${what}`] : []), count = disk.damaged.length;
+    const rest = [...some(l.free, "in free space"), ...some(l.system, "in the disk's own lists and folders"), ...some(l.none, "in places ZipScope can't name")];
+    $("loss").textContent = !statuses || !disk.volumes.length ? ""
+      : (count ? `${number(count)} ${count === 1 ? "file is" : "files are"} damaged.` : "No file is damaged.")
+        + (l.files + l.free + l.system + l.none ? ` Blocks that were not copied: ${[...some(l.files, "in files"), ...rest].join(", ")}.` : "");
+    $("notes").textContent = disk.notes.join(" ");
+    showFiles();
+    describe();
+  }
+
+  const state = (e) => (e.folder ? "" : [e.damage.blocks ? `${number(e.damage.blocks)} block${e.damage.blocks === 1 ? "" : "s"} missing` : "",
+    e.damage.unknown ? "end unknown" : ""].filter(Boolean).join(", ") || (statuses ? "complete" : ""));
+
+  function showFiles() {
+    $("filebox").hidden = !disk;
+    $("all").hidden = !file;
+    $("file").hidden = !file;
+    if (!disk) { $("loss").textContent = $("notes").textContent = ""; return; }
+    $("onlyDamaged").hidden = !disk.damaged.length;
+    $("onlyDamaged").textContent = `Damaged only (${number(disk.damaged.length)})`;
+    $("onlyDamaged").setAttribute("aria-pressed", onlyDamaged);
+    const names = disk.volumes.map((v) => v.name || "Untitled").join(", "), up = [];
+    for (let f = folder; f && up.length < 100; f = f.parent) up.unshift(f);
+    const crumb = (label, to) => { const b = el("button", label); b.onclick = () => { folder = to; showFiles(); }; return b; };
+    $("where").replaceChildren(...(onlyDamaged || !disk.volumes.length ? [] : [crumb(names, null), ...up.flatMap((f) => [" / ", crumb(f.name, f)])]));
+    const MOST = 2000, list = (onlyDamaged ? disk.damaged : disk.entries.filter((e) => e.parent === folder)).slice()
+      .sort((a, b) => b.folder - a.folder || a.name.localeCompare(b.name));
+    if (!list.length) return $("filelist").replaceChildren(el("p", disk.volumes.length ? "No files here." : ""));
+    const table = el("table"), head = el("tr");
+    for (const t of ["Name", "Bytes", "Changed", "Status"]) head.append(el("th", t));
+    table.append(head);
+    for (const e of list.slice(0, MOST)) {
+      const row = el("tr"), name = el("td"), go = el("button", onlyDamaged ? disk.path(e) : e.name), status = el("td");
+      go.onclick = () => { if (e.folder) { folder = e; showFiles(); } else chooseFile(e); };
+      name.append(...(e.folder ? ["▸ "] : []), go);
+      if (!e.folder && (e.damage.blocks || e.damage.unknown)) status.append(swatch("--bad"));
+      status.append(state(e));
+      row.append(name, el("td", e.folder ? "" : number(e.data.size)), el("td", e.date), status);
+      table.append(row);
+    }
+    $("filelist").replaceChildren(table);
+    if (list.length > MOST) $("filelist").append(el("p", `and ${number(list.length - MOST)} more`));
+  }
+
+  async function chooseFile(e) {
+    file = e;
+    showFiles();
+    $("filename").textContent = disk.path(e);
+    const d = e.damage, kind = e.type ? `Type ${e.type}, made by ${e.creator || "?"}. ` : "";
+    $("fileinfo").textContent = kind + `${number(e.data.size)} bytes${e.resource ? `, and a resource fork of ${number(e.resource.size)} bytes` : ""}. `
+      + (d.blocks ? `${number(d.blocks)} block${d.blocks === 1 ? "" : "s"} of this file ${d.blocks === 1 ? "was" : "were"} not copied; zeros are in their place. ` : "")
+      + (d.unknown ? `Where the last ${number(d.unknown)} bytes are is unknown; they are left out.` : "");
+    const button = (label, fork, name) => { const b = el("button", label); b.onclick = () => save(fork, name); return b; };
+    $("save").replaceChildren(button(d.blocks || d.unknown ? "Save (damaged)" : "Save", e.data, ZipFiles.saveName(e.name)),
+      ...(e.resource ? [button("Save resource fork", e.resource, ZipFiles.saveName(e.name) + ".rsrc")] : []));
+    $("preview").replaceChildren();
+    if (e.data.runs.length) choose(e.data.runs[0][0]); else paint();
+    const from = disk;
+    let bytes;
+    try {
+      bytes = await from.read(e.data, 0, 2 ** 25);
+    } catch (x) {
+      unreadable();
+      return;
+    }
+    if (from === disk && file === e) preview(bytes, e);
+  }
+
+  function preview(bytes, e) {
+    const magic = String.fromCharCode(...bytes.subarray(0, 4)), box = $("preview");
+    const type = { "\xFF\xD8\xFF": "jpeg", "\x89PN": "png", GIF: "gif" }[magic.slice(0, 3)] || (magic.startsWith("BM") && !bytes[6] && !bytes[7] ? "bmp" : "");
+    URL.revokeObjectURL(pictureUrl);
+    if (type) {
+      const img = el("img");
+      img.alt = e.name;
+      img.onerror = () => box.replaceChildren("This picture can't be shown.");
+      img.src = pictureUrl = URL.createObjectURL(new Blob([bytes], { type: `image/${type}` }));
+      box.replaceChildren(img);
+      return;
+    }
+    const head = bytes.subarray(0, 2 ** 15), odd = head.filter((b) => b < 32 && b !== 9 && b !== 10 && b !== 13).length;
+    if (odd <= head.length / 50) {
+      box.textContent = new TextDecoder(e.volume.kind.startsWith("HFS") ? "macintosh" : "windows-1252").decode(head).replace(/\r\n?/g, "\n");
+    } else {
+      box.replaceChildren(...C.hexLines(head.subarray(0, 512)).flatMap((l) => [el("span", l.offset), `  ${l.hex.padEnd(48)}  ${l.text}\n`]));
+    }
+  }
+
+  async function save(fork, name) {
+    let bytes;
+    try {
+      bytes = await disk.read(fork, 0, Infinity);
+    } catch (x) {
+      unreadable();
+      return;
+    }
+    const a = el("a"), url = URL.createObjectURL(new Blob([bytes]));
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+
+  const unreadable = () => note("error", "The image can't be read any more. It may have changed since you opened it, "
+    + "for example because it is still being copied. Open it again.");
+
+  // ---- drawing
+
+  function showTotals() {
+    const box = $("totals");
+    box.replaceChildren();
+    const add = (value, label) => { const d = el("div"); d.append(el("b", value), el("span", label)); box.append(d); };
+    if (!statuses) return add(C.size(n), "no map, so the copy status is unknown");
+    const c = C.counts(statuses, STATUSES.length), bad = c[STATUS.bad] + c[STATUS.damaged];
+    add(C.percent(c[STATUS.copied], n), "copied");
+    add(number(bad), bad === 1 ? "bad block" : "bad blocks");
+    if (c[STATUS.damaged]) add(number(c[STATUS.damaged]), "of them with damaged data saved");
+    add(number(c[STATUS.failed]), "failed, not narrowed down");
+    add(number(c[STATUS.untried]), "not tried yet");
+  }
+
+  function showProblems(list) {
+    $("problems").hidden = !statuses;
+    const MOST = 1000, table = el("table"), head = el("tr");
+    if (!list.length) return $("listbox").replaceChildren(el("p", "Nothing: every block was copied."));
+    for (const t of ["Blocks", "Size", "Status"]) head.append(el("th", t));
+    table.append(head);
+    for (const p of list.slice(0, MOST)) {
+      const row = el("tr"), where = el("td"), go = el("button", p.first === p.last ? `${p.first}` : `${p.first}–${p.last}`);
+      go.onclick = () => choose(p.first);
+      where.append(go);
+      const status = el("td");
+      status.append(swatch(STATUSES[p.status][0]), STATUSES[p.status][1]);
+      row.append(where, el("td", C.size(p.last - p.first + 1)), status);
+      table.append(row);
+    }
+    $("listbox").replaceChildren(table);
+    if (list.length > MOST) $("listbox").append(el("p", `and ${number(list.length - MOST)} more areas`));
+  }
+
+  function paint() {
+    $("byStatus").disabled = !statuses;
+    $("byClass").disabled = !source;
+    $("byStatus").setAttribute("aria-pressed", byStatus);
+    $("byClass").setAttribute("aria-pressed", !byStatus);
+    const colors = kinds().map(([name]) => color(name));
+    paintMap(colors);
+    paintCloseup(colors);
+    const c = C.counts(values(), kinds().length);
+    $("legend").replaceChildren(...kinds().map(([name, label], i) => {
+      const li = el("li");
+      li.append(swatch(name), `${label} (${number(c[i])})`);
+      return li;
+    }).filter((_, i) => c[i]));
+  }
+
+  function paintMap(colors) {
+    const canvas = $("map"), rows = Math.ceil(n / MAP_WIDTH);
+    canvas.width = MAP_WIDTH;
+    canvas.height = rows;
+    const g = canvas.getContext("2d"), image = g.createImageData(MAP_WIDTH, rows);
+    const pixels = new Uint32Array(image.data.buffer);
+    const rgba = colors.map((c) => {
+      const v = parseInt(c.slice(1), 16);
+      return new Uint32Array(Uint8Array.of(v >> 16, v >> 8, v, 255).buffer)[0];
+    });
+    const from = values(), rest = new Uint8ClampedArray(rgba.length * 4), back = parseInt(color("--surface").slice(1), 16);
+    new Uint8Array(Uint32Array.from(rgba).buffer).forEach((x, i) => { rest[i] = i % 4 === 3 ? 255 : x * 0.2 + (back >> 16 - 8 * (i % 4) & 255) * 0.8; });
+    const faded = new Uint32Array(rest.buffer);  // everything but the chosen file
+    for (let b = 0; b < n; b++) pixels[b] = (file && disk.owners[b] !== file.index ? faded : rgba)[from[b]];
+    g.putImageData(image, 0, 0);
+    $("ring").style.left = `${(chosen % MAP_WIDTH + 0.5) * 100 / MAP_WIDTH}%`;
+    $("ring").style.top = `${(Math.floor(chosen / MAP_WIDTH) + 0.5) * 100 / rows}%`;
+  }
+
+  function paintCloseup(colors) {
+    const canvas = $("closeup"), CELL = 36, rows = C.WINDOW / C.PER_ROW;
+    canvas.width = C.PER_ROW * CELL;
+    canvas.height = rows * CELL;
+    const g = canvas.getContext("2d"), first = C.windowStart(chosen, n), from = values();
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.font = "600 22px system-ui, sans-serif";
+    for (let b = first; b < Math.min(n, first + C.WINDOW); b++) {
+      const x = (b - first) % C.PER_ROW * CELL, y = Math.floor((b - first) / C.PER_ROW) * CELL, kind = from[b];
+      g.globalAlpha = file && disk.owners[b] !== file.index ? 0.25 : 1;
+      g.fillStyle = colors[kind];
+      g.beginPath();
+      g.roundRect(x + 2, y + 2, CELL - 4, CELL - 4, 4);
+      g.fill();
+      const symbol = kinds()[kind][3];
+      if (symbol) {
+        const v = parseInt(colors[kind].slice(1), 16);
+        const light = (v >> 16) * 0.3 + (v >> 8 & 255) * 0.59 + (v & 255) * 0.11 > 125;
+        g.fillStyle = light ? "#191919" : "#ffffff";
+        g.fillText(symbol, x + CELL / 2, y + CELL / 2 + 1);
+      }
+      g.globalAlpha = 1;
+      if (b === chosen) {
+        g.lineWidth = 4;
+        g.strokeStyle = color("--ink");
+        g.strokeRect(x + 2, y + 2, CELL - 4, CELL - 4);
+      }
+    }
+    $("range").textContent = `blocks ${first}–${Math.min(n, first + C.WINDOW) - 1}`;
+  }
+
+  // ---- the chosen block
+
+  function choose(block) {
+    chosen = Math.max(0, Math.min(n - 1, block));
+    show();
+  }
+
+  function describe() {
+    const parts = [];
+    if (statuses) parts.push(STATUSES[statuses[chosen]][2]);
+    if (CLASSES[classes[chosen]][2]) parts.push(CLASSES[classes[chosen]][2]);
+    const who = disk ? disk.owners[chosen] : ZipFiles.OWNER.none;
+    if (who >= 0) parts.push(`Part of ${disk.path(disk.entries[who])}.`);
+    if (who === ZipFiles.OWNER.free) parts.push("In free space; it may hold remains of deleted files.");
+    if (who === ZipFiles.OWNER.system) parts.push("Part of the disk's own lists.");
+    if (!source) parts.push("Open the image to see its bytes.");
+    $("what").textContent = parts.join(" ");
+  }
+
+  async function show() {
+    const mine = ++showing;
+    paint();
+    $("title").textContent = `Block ${chosen}`;
+    describe();
+    const hex = $("hex"), status = statuses ? statuses[chosen] : STATUS.copied;
+    if (!source || (status !== STATUS.copied && status !== STATUS.damaged)) {
+      hex.replaceChildren();  // the image holds zeros there, which say nothing about the disk
+      return;
+    }
+    let bytes;
+    try {
+      bytes = await source.read(chosen * BLOCK, BLOCK);
+    } catch (e) {
+      if (mine === showing) { hex.replaceChildren(); unreadable(); }
+      return;
+    }
+    if (mine !== showing) return;
+    hex.replaceChildren(...C.hexLines(bytes).flatMap((l) => [el("span", l.offset), `  ${l.hex.padEnd(48)}  ${l.text}\n`]));
+    if (bytes.length < BLOCK) hex.append(el("span", `the image ends after ${bytes.length} bytes of this block`));
+  }
+
+  // ---- mouse, keys, buttons
+
+  function pointer(canvas, blockAt) {
+    const at = (e) => {
+      const r = canvas.getBoundingClientRect();
+      const b = blockAt((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+      return b >= 0 && b < n ? b : null;
+    };
+    canvas.addEventListener("pointermove", (e) => {
+      const b = at(e), tip = $("tip");
+      tip.hidden = b === null;
+      if (b === null) return;
+      tip.textContent = `Block ${b}: ${kinds()[values()[b]][1]}`;
+      tip.style.left = `${Math.max(0, Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 6))}px`;
+      tip.style.top = `${Math.min(e.clientY + 16, innerHeight - tip.offsetHeight - 6)}px`;
+    });
+    canvas.addEventListener("pointerleave", () => { $("tip").hidden = true; });
+    canvas.addEventListener("click", (e) => { const b = at(e); if (b !== null) choose(b); });
+  }
+  const cell = (x, y, columns, rows) => Math.min(columns - 1, Math.max(0, Math.floor(x * columns)))
+    + columns * Math.min(rows - 1, Math.max(0, Math.floor(y * rows)));
+  pointer($("map"), (x, y) => cell(x, y, MAP_WIDTH, Math.ceil(n / MAP_WIDTH)));
+  pointer($("closeup"), (x, y) => C.windowStart(chosen, n) + cell(x, y, C.PER_ROW, C.WINDOW / C.PER_ROW));
+
+  $("closeup").addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -C.PER_ROW, ArrowDown: C.PER_ROW, PageUp: -C.WINDOW, PageDown: C.WINDOW }[e.key];
+    if (!step || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    if (chosen + step >= 0 && chosen + step < n) choose(chosen + step);
+  });
+  $("goto").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && /^\d+$/.test(e.target.value.trim())) choose(Number(e.target.value));
+  });
+  $("onlyDamaged").onclick = () => { onlyDamaged = !onlyDamaged; showFiles(); };
+  $("all").onclick = () => { file = null; showFiles(); paint(); };
+  $("byStatus").onclick = () => { byStatus = true; paint(); };
+  $("byClass").onclick = () => { byStatus = false; paint(); };
+  $("open").onclick = () => $("files").click();
+  $("files").onchange = (e) => { open([...e.target.files]); e.target.value = ""; };
+  addEventListener("dragover", (e) => { e.preventDefault(); document.body.classList.add("dropping"); });
+  addEventListener("dragleave", (e) => { if (!e.relatedTarget) document.body.classList.remove("dropping"); });
+  addEventListener("drop", (e) => {
+    e.preventDefault();
+    document.body.classList.remove("dropping");
+    open([...e.dataTransfer.files]);
+  });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (n) paint(); });
+})();
+</script>
+</body>
+</html>

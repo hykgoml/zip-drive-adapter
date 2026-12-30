@@ -88,6 +88,10 @@ DB25 pins 18–25 are GND.
   - The Mac program is Python standard library only. Its tests (`tools/test_zipimage.py`, part of ctest) run it against `sim_board`: the real firmware code and `fake_zip` behind a pseudo-terminal.
 - **Rescue mode, step 3 (firmware 0.8, branch `bad-blocks`, on top of `imaging`):** `zipimage.py` narrows bad spots down to single blocks, tells them from a failing drive by reading a good block after each failure, and stops after 10 failed reads per run. `--last-resort` uses the drive's own retries and keeps damaged data. On the real drive (2026-12-29) it got past the damaged area, checked the drive after each of 13 failed reads and copied 99.1% of the disk. **Not yet tried on the real drive:** narrowing down to single blocks, `--last-resort`.
   - The damage is in blocks 69504–71359, all in free space: the disk was erased and holds no files.
+- **ZipScope, steps 1 and 2:** `tools/zipscope.html`, a one-file viewer for disk images and their ddrescue maps: block map, contents, hex, files (FAT12, FAT16, HFS, HFS+), and which files are damaged. No packages, no network. Reads both real test images like macOS does.
+  - The healthy test disk is a reference disk: each sector holds its own address and a CRC-32. Never write to it.
+  - Tests: `node --test tools/test_zipscope.js tools/test_zipscope_files.js` (also in ctest) and `node --test tools/test_zipscope_page.js` (headless Chrome, by hand).
+  - Next: a live view during a copy; later the same page over Wi-Fi from a Pico 2 W (same pins; the Wi-Fi chip uses only GP23, 24, 25 and 29). Spec: `docs/superpowers/specs/2026-12-29-zipscope-design.md`.
 - **Next:** rescue step 4 (READ LONG), later USB MSC (read-only first).
 
 ## Firmware plan (bridge, not started)
