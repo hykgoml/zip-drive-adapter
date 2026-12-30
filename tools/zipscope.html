@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>ZipScope</title>
+<!-- Shows what is on a copied Zip disk. Spec: docs/superpowers/specs/2026-12-29-zipscope-design.md -->
+<style>
+:root {
+  color-scheme: light;
+  --page: #f4f4f2; --surface: #ffffff; --line: #dcdcd8; --ink: #191919; --ink2: #5c5c5c; --accent: #1b64be;
+  --copied: #257de0; --untried: #c9c9c5; --failed: #fbb315; --bad: #dc3c3d;
+  --empty: #e6e6e2; --text: #f47230; --other: #84b9f3; --dense: #1757ac; --missing: #9a9a96;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #101010; --surface: #191919; --line: #353535; --ink: #efefef; --ink2: #a8a8a8; --accent: #84b9f3;
+    --copied: #338ced; --untried: #4c4c4c; --failed: #fbb315; --bad: #dc3c3d;
+    --empty: #303030; --text: #e76624; --other: #84b9f3; --dense: #2370cd; --missing: #6c6c6c;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.45 system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 12px 20px; }
+h1 { font-size: 19px; margin: 0; }
+h2 { font-size: 15px; margin: 0; }
+#name { color: var(--ink2); overflow-wrap: anywhere; flex: 1; min-width: 0; }
+button, input { font: inherit; color: inherit; }
+button { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+button:hover:enabled { border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main { padding: 0 20px 28px; }
+#start { max-width: 620px; margin: 9vh auto; padding: 36px; text-align: center; background: var(--surface);
+  border: 2px dashed var(--line); border-radius: 10px; }
+#start h2 { font-size: 22px; }
+.dropping #start, .dropping .card { border-color: var(--accent); }
+.note { margin: 0 0 12px; padding: 9px 13px; background: var(--surface); border: 1px solid var(--line);
+  border-left: 4px solid var(--failed); border-radius: 6px; overflow-wrap: anywhere; }
+#error { border-left-color: var(--bad); }
+#totals { display: flex; flex-wrap: wrap; gap: 6px 34px; margin: 2px 0 14px; }
+#totals b { font-size: 23px; font-weight: 600; margin-right: 6px; }
+#totals span { color: var(--ink2); }
+#layout { display: grid; grid-template-columns: minmax(0, 1fr) 620px; gap: 16px; align-items: start; }
+@media (max-width: 1180px) { #layout { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 13px; margin-bottom: 16px; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.bar h2 { margin-right: auto; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 10px 0 0; padding: 0; list-style: none; font-size: 13px; color: var(--ink2); }
+.legend i, td i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 6px; }
+#mapbox { position: relative; }
+#map { display: block; width: 100%; image-rendering: pixelated; cursor: crosshair; }
+#ring { position: absolute; width: 15px; height: 15px; margin: -7px 0 0 -7px; border: 2px solid var(--ink);
+  outline: 1px solid var(--surface); border-radius: 50%; pointer-events: none; }
+#closeup { display: block; width: 100%; cursor: crosshair; }
+#tip { position: fixed; z-index: 1; pointer-events: none; background: var(--ink); color: var(--surface); font-size: 13px;
+  padding: 3px 8px; border-radius: 5px; max-width: 320px; }
+#goto { width: 6.5em; padding: 4px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+#hex { margin: 8px 0 0; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; overflow-x: auto; }
+#hex span { color: var(--ink2); }
+#what { margin: 0; color: var(--ink2); }
+#listbox { max-height: 300px; overflow: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); font-weight: 400; }
+th { color: var(--ink2); font-size: 13px; }
+td button { border: 0; padding: 0; background: none; color: var(--accent); text-decoration: underline; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ZipScope</h1>
+  <span id="name"></span>
+  <button id="open">Open image and map…</button>
+  <input id="files" type="file" multiple hidden>
+</header>
+<main>
+  <p class="note" id="error" role="alert" hidden></p>
+  <p class="note" id="warning" role="status" hidden></p>
+  <section id="start">
+    <h2>See what's on a Zip disk</h2>
+    <p>Drop a disk image here, together with its <b>.map</b> file if it has one. The map shows which blocks were copied and which are bad.</p>
+    <p>The files stay on this computer, and nothing in them is changed.</p>
+  </section>
+  <div id="view" hidden>
+    <div id="totals"></div>
+    <div id="layout">
+      <div>
+        <section class="card">
+          <div class="bar">
+            <h2>All blocks</h2>
+            <span id="progress" role="status"></span>
+            <button id="byStatus" aria-pressed="true">Copy status</button>
+            <button id="byClass" aria-pressed="false">Contents</button>
+          </div>
+          <div id="mapbox"><canvas id="map" aria-label="Map of all blocks. Use the close-up or the block number to choose one with the keyboard."></canvas><div id="ring"></div></div>
+          <ul class="legend" id="legend"></ul>
+        </section>
+        <section class="card" id="problems">
+          <div class="bar"><h2>Not copied</h2></div>
+          <div id="listbox"></div>
+        </section>
+      </div>
+      <div>
+        <section class="card">
+          <div class="bar"><h2>Close-up</h2><span id="range"></span></div>
+          <canvas id="closeup" tabindex="0" role="application" aria-label="Close-up. Arrow keys move to other blocks." aria-describedby="what"></canvas>
+        </section>
+        <section class="card">
+          <div class="bar"><h2 id="title"></h2><label>Go to block <input id="goto" inputmode="numeric" autocomplete="off"></label></div>
+          <p id="what" role="status"></p>
+          <pre id="hex" tabindex="0" aria-label="Bytes of the block"></pre>
+        </section>
+      </div>
+    </div>
+  </div>
+</main>
+<div id="tip" hidden></div>
+
+<script id="core">
+"use strict";
+// Everything that doesn't touch the page. Tested by test_zipscope.js.
+const ZipCore = (() => {
+  const BLOCK = 512, PER_ROW = 32, WINDOW = 512, MAX_BLOCKS = 2 ** 21;
+  // In order: a block with several statuses gets the highest.
+  const STATUS = { copied: 0, untried: 1, failed: 2, bad: 3, damaged: 4 };
+  const CLASS = { unknown: 0, empty: 1, text: 2, other: 3, dense: 4, missing: 5 };
+  const SYMBOL = { "+": STATUS.copied, "?": STATUS.untried, "*": STATUS.failed, "/": STATUS.failed, "-": STATUS.bad };
+
+  /** Reads a ddrescue map, with zipimage.py's notes. The serial number is left out on purpose. */
+  function parseMap(text) {
+    const wrong = (why) => new Error(`this is not a usable map file (${why})`);
+    const number = (s) => {
+      const n = /^(0x[0-9a-f]+|\d+)$/i.test(s) ? Number(s) : NaN;
+      if (!Number.isSafeInteger(n)) throw wrong(`"${s}" is not a number`);
+      return n;
+    };
+    const notes = {}, rows = [];
+    for (const line of text.split(/\r?\n/)) {
+      const note = /^# zip (\w+):(.*)/.exec(line);
+      if (note) notes[note[1]] = note[2].trim();
+      else if (line.trim() && !line.startsWith("#")) rows.push(line.trim().split(/\s+/));
+    }
+    const words = (key) => (notes[key] || "").split(/\s+/).filter(Boolean);
+    const areas = [];
+    let end = 0;
+    for (const row of rows.slice(1)) {  // the first row is ddrescue's current position
+      if (row.length !== 3 || !(row[2] in SYMBOL)) throw wrong(`line "${row.join(" ")}"`);
+      const pos = number(row[0]), size = number(row[1]);
+      if (pos !== end || !size) throw wrong(`area at ${row[0]}`);
+      areas.push({ pos, size, status: SYMBOL[row[2]] });
+      end = pos + size;
+    }
+    if (!areas.length) throw wrong("no areas");
+    const open = words("unconfirmed");
+    if (open.length && open.length !== 3) throw wrong("unconfirmed read");
+    return {
+      size: end, areas, image: notes.image || "", damaged: words("damaged").map(number),
+      unconfirmed: open.length ? { pos: number(open[0]), size: number(open[1]) } : null,
+    };
+  }
+
+  function looksLikeMap(bytes) {
+    const text = new TextDecoder("latin1").decode(bytes.subarray(0, 2048));
+    return /^# Mapfile\./.test(text) || /^0x[0-9a-f]+\s+[?*\/+-](\s+\d+)?\s*(\n|$)/i.test(text);
+  }
+
+  function countBlocks(imageSize, map) {
+    const n = Math.ceil(Math.max(imageSize, map ? map.size : 0) / BLOCK);
+    if (!n) throw new Error("the image is empty");
+    if (n > MAX_BLOCKS) throw new Error("the image is too large (more than 1 GB)");
+    return n;
+  }
+
+  function blockStatuses(map, n) {
+    const out = new Uint8Array(n);
+    const mark = (pos, size, status) => {
+      const end = Math.min(n, Math.ceil((pos + size) / BLOCK));
+      for (let b = Math.floor(pos / BLOCK); b < end; b++) if (out[b] < status) out[b] = status;
+    };
+    for (const a of map.areas) mark(a.pos, a.size, a.status);
+    out.fill(STATUS.untried, Math.min(n, Math.ceil(map.size / BLOCK)));
+    if (map.unconfirmed) mark(map.unconfirmed.pos, map.unconfirmed.size, STATUS.failed);
+    for (const b of map.damaged) if (out[b] === STATUS.bad) out[b] = STATUS.damaged;
+    return out;
+  }
+
+  /** What doesn't fit together, for the person to judge. */
+  function mismatches(map, name, imageSize) {
+    const out = [];
+    const copied = map.areas.reduce((end, a) => (a.status === STATUS.copied ? a.pos + a.size : end), 0);
+    if (map.image && map.image !== name) out.push(`This map was made for the image "${map.image}", not for "${name}".`);
+    if (imageSize < copied) out.push("The image is shorter than the map says. It may not be complete.");
+    if (imageSize > map.size) out.push("The map describes a smaller disk than this image.");
+    return out;
+  }
+
+  const bins = new Uint16Array(256);
+  function classify(bytes) {
+    bins.fill(0);
+    for (const b of bytes) bins[b]++;
+    const n = bytes.length;
+    let text = bins[9] + bins[10] + bins[13], bits = 0;
+    for (let v = 32; v < 127; v++) text += bins[v];
+    for (const c of bins) {
+      if (c === n) return CLASS.empty;
+      if (c) bits -= (c / n) * Math.log2(c / n);
+    }
+    if (text >= 0.9 * n) return CLASS.text;
+    return bits >= 7 - 1e-9 ? CLASS.dense : CLASS.other;
+  }
+
+  /** Classes for the blocks in data, which starts at block first. statuses is null without a map. */
+  function classifyInto(classes, statuses, first, data) {
+    for (let at = 0, b = first; at < data.length && b < classes.length; at += BLOCK, b++) {
+      classes[b] = statuses && statuses[b] !== STATUS.copied ? CLASS.missing : classify(data.subarray(at, at + BLOCK));
+    }
+  }
+
+  function problems(statuses) {
+    const out = [];
+    statuses.forEach((status, b) => {
+      const last = out[out.length - 1];
+      if (status === STATUS.copied) return;
+      if (last && last.last === b - 1 && last.status === status) last.last = b;
+      else out.push({ first: b, last: b, status });
+    });
+    return out;
+  }
+
+  function counts(values, kinds) {
+    const out = new Array(kinds).fill(0);
+    for (const v of values) out[v]++;
+    return out;
+  }
+
+  function percent(part, all) {  // 100% only when complete, 0% only when nothing is there
+    if (!part || part === all) return part ? "100%" : "0%";
+    return Math.max(0.1, Math.floor(part * 1000 / all) / 10).toFixed(1) + "%";
+  }
+
+  function size(blocks) {
+    const n = blocks * BLOCK;
+    return n < 1000 ? `${n} bytes` : n < 1e6 ? `${Math.round(n / 1e3)} KB` : `${(n / 1e6).toFixed(1)} MB`;
+  }
+
+  function hexLines(bytes) {
+    const out = [];
+    for (let at = 0; at < bytes.length; at += 16) {
+      const row = [...bytes.subarray(at, at + 16)];
+      const hex = row.map((b) => b.toString(16).toUpperCase().padStart(2, "0"));
+      out.push({
+        offset: at.toString(16).toUpperCase().padStart(3, "0"),
+        hex: hex.slice(0, 8).join(" ") + (hex.length > 8 ? "  " + hex.slice(8).join(" ") : ""),
+        text: row.map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : ".")).join(""),
+      });
+    }
+    return out;
+  }
+
+  /** First block of the close-up: whole rows, the chosen block near the middle. */
+  function windowStart(block, n) {
+    const rows = Math.ceil(n / PER_ROW), shown = WINDOW / PER_ROW;
+    const row = Math.floor(block / PER_ROW) - shown / 2;
+    return Math.max(0, Math.min(row, rows - shown)) * PER_ROW;
+  }
+
+  return { BLOCK, PER_ROW, WINDOW, STATUS, CLASS, parseMap, looksLikeMap, countBlocks, blockStatuses, mismatches,
+    classify, classifyInto, problems, counts, percent, size, hexLines, windowStart };
+})();
+</script>
+
+<script id="page">
+"use strict";
+(() => {
+  const C = ZipCore, { STATUS, CLASS, BLOCK } = C;
+  const $ = (id) => document.getElementById(id);
+  const MAP_WIDTH = 512, READ = 2 ** 20;
+  const STATUSES = [  // color, legend, one block, symbol; by STATUS
+    ["--copied", "copied", "Copied.", ""],
+    ["--untried", "not tried yet", "Not tried yet.", "?"],
+    ["--failed", "failed, not narrowed down", "In an area that failed to read as a whole. This block itself may be fine.", "!"],
+    ["--bad", "bad", "Bad block: it could not be read.", "×"],
+    ["--bad", "bad, damaged data saved", "Bad block. The drive returned these bytes, but some of them are wrong.", "~"],
+  ];
+  const CLASSES = [  // by CLASS
+    ["--surface", "not analyzed", "", ""],
+    ["--empty", "empty", "Empty: all bytes are the same.", ""],
+    ["--text", "text", "Text.", "T"],
+    ["--other", "other data", "Data.", ""],
+    ["--dense", "dense data (compressed, pictures, sound)", "Dense data: compressed, or a picture or sound.", "D"],
+    ["--missing", "not copied", "", "?"],
+  ];
+
+  /** Where the blocks come from. A Wi-Fi version can offer the same three things. */
+  const fileSource = (file) => ({
+    name: file.name, size: file.size,
+    read: async (pos, size) => new Uint8Array(await file.slice(pos, pos + size).arrayBuffer()),
+  });
+
+  let source = null, map = null, n = 0, statuses = null, classes = null, chosen = 0, byStatus = true;
+  let opening = 0, showing = 0;  // to drop the results of outdated reads
+
+  const el = (tag, text) => {
+    const e = document.createElement(tag);
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+  const note = (id, text) => { $(id).textContent = text; $(id).hidden = !text; };
+  const color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const kinds = () => (byStatus ? STATUSES : CLASSES);
+  const values = () => (byStatus ? statuses : classes);
+  const number = (x) => x.toLocaleString("en-US");
+  const swatch = (name) => { const i = el("i"); i.style.background = `var(${name})`; return i; };
+
+  // ---- opening files
+
+  async function open(files) {
+    const mine = ++opening;
+    note("error", "");
+    try {
+      let newSource = null, newMap = null;
+      for (const file of files) {
+        if (C.looksLikeMap(new Uint8Array(await file.slice(0, 2048).arrayBuffer()))) {
+          if (newMap) throw new Error("open one map at a time");
+          if (file.size > 2 ** 25) throw new Error("the map file is too large");
+          newMap = C.parseMap(await file.text());
+        } else {
+          if (newSource) throw new Error(/\.map$/i.test(file.name) || /\.map$/i.test(newSource.name)
+            ? "the .map file is not a usable map file" : "open one image at a time");
+          newSource = fileSource(file);
+        }
+      }
+      if (mine !== opening) return;
+      if (!newSource && !newMap) return;
+      if (!newSource) newSource = source;  // a map for the image that is already open
+      const blocks = C.countBlocks(newSource ? newSource.size : 0, newMap);
+      source = newSource; map = newMap; n = blocks;
+    } catch (e) {
+      if (mine === opening) note("error", `Can't open that: ${e.message}.`);
+      return;
+    }
+    statuses = map ? C.blockStatuses(map, n) : null;
+    classes = new Uint8Array(n);
+    byStatus = Boolean(map);
+    const list = statuses ? C.problems(statuses) : [];
+    chosen = (list.find((p) => p.status !== STATUS.untried) || { first: 0 }).first;
+    $("name").textContent = `${source ? source.name : "map only"} · ${number(n)} blocks, ${C.size(n)}`;
+    note("warning", !source ? "Only the map is open. Open the image too, to see what is in the blocks."
+      : map ? C.mismatches(map, source.name, source.size).join(" ") : "");
+    $("start").hidden = true;
+    $("view").hidden = false;
+    showTotals();
+    showProblems(list);
+    show();
+    if (source) analyze(mine);
+  }
+
+  async function analyze(mine) {
+    const from = source;
+    let painted = performance.now();
+    $("progress").textContent = "analyzing";
+    try {
+      for (let pos = 0; pos < from.size; pos += READ) {
+        const data = await from.read(pos, READ);
+        if (mine !== opening) return;
+        C.classifyInto(classes, statuses, pos / BLOCK, data);
+        if (performance.now() - painted > 150) {
+          painted = performance.now();
+          $("progress").textContent = `analyzing, ${Math.floor(pos * 100 / from.size)}%`;
+          if (!byStatus) paint();
+        }
+      }
+    } catch (e) {
+      if (mine === opening) { $("progress").textContent = ""; unreadable(); }
+      return;
+    }
+    if (statuses) statuses.forEach((s, b) => { if (s !== STATUS.copied) classes[b] = CLASS.missing; });  // past the image's end
+    $("progress").textContent = "";
+    paint();
+    describe();
+  }
+
+  const unreadable = () => note("error", "The image can't be read any more. It may have changed since you opened it, "
+    + "for example because it is still being copied. Open it again.");
+
+  // ---- drawing
+
+  function showTotals() {
+    const box = $("totals");
+    box.replaceChildren();
+    const add = (value, label) => { const d = el("div"); d.append(el("b", value), el("span", label)); box.append(d); };
+    if (!statuses) return add(C.size(n), "no map, so the copy status is unknown");
+    const c = C.counts(statuses, STATUSES.length), bad = c[STATUS.bad] + c[STATUS.damaged];
+    add(C.percent(c[STATUS.copied], n), "copied");
+    add(number(bad), bad === 1 ? "bad block" : "bad blocks");
+    if (c[STATUS.damaged]) add(number(c[STATUS.damaged]), "of them with damaged data saved");
+    add(number(c[STATUS.failed]), "failed, not narrowed down");
+    add(number(c[STATUS.untried]), "not tried yet");
+  }
+
+  function showProblems(list) {
+    $("problems").hidden = !statuses;
+    const MOST = 1000, table = el("table"), head = el("tr");
+    if (!list.length) return $("listbox").replaceChildren(el("p", "Nothing: every block was copied."));
+    for (const t of ["Blocks", "Size", "Status"]) head.append(el("th", t));
+    table.append(head);
+    for (const p of list.slice(0, MOST)) {
+      const row = el("tr"), where = el("td"), go = el("button", p.first === p.last ? `${p.first}` : `${p.first}–${p.last}`);
+      go.onclick = () => choose(p.first);
+      where.append(go);
+      const status = el("td");
+      status.append(swatch(STATUSES[p.status][0]), STATUSES[p.status][1]);
+      row.append(where, el("td", C.size(p.last - p.first + 1)), status);
+      table.append(row);
+    }
+    $("listbox").replaceChildren(table);
+    if (list.length > MOST) $("listbox").append(el("p", `and ${number(list.length - MOST)} more areas`));
+  }
+
+  function paint() {
+    $("byStatus").disabled = !statuses;
+    $("byClass").disabled = !source;
+    $("byStatus").setAttribute("aria-pressed", byStatus);
+    $("byClass").setAttribute("aria-pressed", !byStatus);
+    const colors = kinds().map(([name]) => color(name));
+    paintMap(colors);
+    paintCloseup(colors);
+    const c = C.counts(values(), kinds().length);
+    $("legend").replaceChildren(...kinds().map(([name, label], i) => {
+      const li = el("li");
+      li.append(swatch(name), `${label} (${number(c[i])})`);
+      return li;
+    }).filter((_, i) => c[i]));
+  }
+
+  function paintMap(colors) {
+    const canvas = $("map"), rows = Math.ceil(n / MAP_WIDTH);
+    canvas.width = MAP_WIDTH;
+    canvas.height = rows;
+    const g = canvas.getContext("2d"), image = g.createImageData(MAP_WIDTH, rows);
+    const pixels = new Uint32Array(image.data.buffer);
+    const rgba = colors.map((c) => {
+      const v = parseInt(c.slice(1), 16);
+      return new Uint32Array(Uint8Array.of(v >> 16, v >> 8, v, 255).buffer)[0];
+    });
+    const from = values();
+    for (let b = 0; b < n; b++) pixels[b] = rgba[from[b]];
+    g.putImageData(image, 0, 0);
+    $("ring").style.left = `${(chosen % MAP_WIDTH + 0.5) * 100 / MAP_WIDTH}%`;
+    $("ring").style.top = `${(Math.floor(chosen / MAP_WIDTH) + 0.5) * 100 / rows}%`;
+  }
+
+  function paintCloseup(colors) {
+    const canvas = $("closeup"), CELL = 36, rows = C.WINDOW / C.PER_ROW;
+    canvas.width = C.PER_ROW * CELL;
+    canvas.height = rows * CELL;
+    const g = canvas.getContext("2d"), first = C.windowStart(chosen, n), from = values();
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.font = "600 22px system-ui, sans-serif";
+    for (let b = first; b < Math.min(n, first + C.WINDOW); b++) {
+      const x = (b - first) % C.PER_ROW * CELL, y = Math.floor((b - first) / C.PER_ROW) * CELL, kind = from[b];
+      g.fillStyle = colors[kind];
+      g.beginPath();
+      g.roundRect(x + 2, y + 2, CELL - 4, CELL - 4, 4);
+      g.fill();
+      const symbol = kinds()[kind][3];
+      if (symbol) {
+        const v = parseInt(colors[kind].slice(1), 16);
+        const light = (v >> 16) * 0.3 + (v >> 8 & 255) * 0.59 + (v & 255) * 0.11 > 125;
+        g.fillStyle = light ? "#191919" : "#ffffff";
+        g.fillText(symbol, x + CELL / 2, y + CELL / 2 + 1);
+      }
+      if (b === chosen) {
+        g.lineWidth = 4;
+        g.strokeStyle = color("--ink");
+        g.strokeRect(x + 2, y + 2, CELL - 4, CELL - 4);
+      }
+    }
+    $("range").textContent = `blocks ${first}–${Math.min(n, first + C.WINDOW) - 1}`;
+  }
+
+  // ---- the chosen block
+
+  function choose(block) {
+    chosen = Math.max(0, Math.min(n - 1, block));
+    show();
+  }
+
+  function describe() {
+    const parts = [];
+    if (statuses) parts.push(STATUSES[statuses[chosen]][2]);
+    if (CLASSES[classes[chosen]][2]) parts.push(CLASSES[classes[chosen]][2]);
+    if (!source) parts.push("Open the image to see its bytes.");
+    $("what").textContent = parts.join(" ");
+  }
+
+  async function show() {
+    const mine = ++showing;
+    paint();
+    $("title").textContent = `Block ${chosen}`;
+    describe();
+    const hex = $("hex"), status = statuses ? statuses[chosen] : STATUS.copied;
+    if (!source || (status !== STATUS.copied && status !== STATUS.damaged)) {
+      hex.replaceChildren();  // the image holds zeros there, which say nothing about the disk
+      return;
+    }
+    let bytes;
+    try {
+      bytes = await source.read(chosen * BLOCK, BLOCK);
+    } catch (e) {
+      if (mine === showing) { hex.replaceChildren(); unreadable(); }
+      return;
+    }
+    if (mine !== showing) return;
+    hex.replaceChildren(...C.hexLines(bytes).flatMap((l) => [el("span", l.offset), `  ${l.hex.padEnd(48)}  ${l.text}\n`]));
+    if (bytes.length < BLOCK) hex.append(el("span", `the image ends after ${bytes.length} bytes of this block`));
+  }
+
+  // ---- mouse, keys, buttons
+
+  function pointer(canvas, blockAt) {
+    const at = (e) => {
+      const r = canvas.getBoundingClientRect();
+      const b = blockAt((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+      return b >= 0 && b < n ? b : null;
+    };
+    canvas.addEventListener("pointermove", (e) => {
+      const b = at(e), tip = $("tip");
+      tip.hidden = b === null;
+      if (b === null) return;
+      tip.textContent = `Block ${b}: ${kinds()[values()[b]][1]}`;
+      tip.style.left = `${Math.max(0, Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 6))}px`;
+      tip.style.top = `${Math.min(e.clientY + 16, innerHeight - tip.offsetHeight - 6)}px`;
+    });
+    canvas.addEventListener("pointerleave", () => { $("tip").hidden = true; });
+    canvas.addEventListener("click", (e) => { const b = at(e); if (b !== null) choose(b); });
+  }
+  const cell = (x, y, columns, rows) => Math.min(columns - 1, Math.max(0, Math.floor(x * columns)))
+    + columns * Math.min(rows - 1, Math.max(0, Math.floor(y * rows)));
+  pointer($("map"), (x, y) => cell(x, y, MAP_WIDTH, Math.ceil(n / MAP_WIDTH)));
+  pointer($("closeup"), (x, y) => C.windowStart(chosen, n) + cell(x, y, C.PER_ROW, C.WINDOW / C.PER_ROW));
+
+  $("closeup").addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -C.PER_ROW, ArrowDown: C.PER_ROW, PageUp: -C.WINDOW, PageDown: C.WINDOW }[e.key];
+    if (!step || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    if (chosen + step >= 0 && chosen + step < n) choose(chosen + step);
+  });
+  $("goto").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && /^\d+$/.test(e.target.value.trim())) choose(Number(e.target.value));
+  });
+  $("byStatus").onclick = () => { byStatus = true; paint(); };
+  $("byClass").onclick = () => { byStatus = false; paint(); };
+  $("open").onclick = () => $("files").click();
+  $("files").onchange = (e) => { open([...e.target.files]); e.target.value = ""; };
+  addEventListener("dragover", (e) => { e.preventDefault(); document.body.classList.add("dropping"); });
+  addEventListener("dragleave", (e) => { if (!e.relatedTarget) document.body.classList.remove("dropping"); });
+  addEventListener("drop", (e) => {
+    e.preventDefault();
+    document.body.classList.remove("dropping");
+    open([...e.dataTransfer.files]);
+  });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (n) paint(); });
+})();
+</script>
+</body>
+</html>
