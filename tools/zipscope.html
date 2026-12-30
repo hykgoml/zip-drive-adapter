@@ -35,6 +35,15 @@ button:disabled { opacity: .5; cursor: default; }
 button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--surface); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 main { padding: 0 20px 28px; }
+#drivebox p { margin: 0 0 10px; overflow-wrap: anywhere; }
+#drivebox progress { width: 100%; margin-bottom: 10px; accent-color: var(--copied); }
+#copybar:not(:has(> :not([hidden]))) { display: none; }
+#copyname, #limit { padding: 4px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+#copyname { width: 17em; }
+#limit { width: 4.5em; }
+#log { max-height: 160px; overflow: auto; white-space: pre-wrap; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; }
+#copies { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline; color: var(--ink2); }
+#copies button { border: 0; padding: 0; background: none; color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
 #start { max-width: 620px; margin: 9vh auto; padding: 36px; text-align: center; background: var(--surface);
   border: 2px dashed var(--line); border-radius: 10px; }
 #start h2 { font-size: 22px; }
@@ -86,6 +95,24 @@ th { color: var(--ink2); font-size: 13px; }
 <main>
   <p class="note" id="error" role="alert" hidden></p>
   <p class="note" id="warning" role="status" hidden></p>
+  <section class="card" id="drivebox" hidden>
+    <div class="bar"><h2>Drive</h2><button id="check" disabled>Check drive</button><button id="eject" disabled>Eject</button><button id="quit" disabled>Quit</button></div>
+    <p id="says" role="status"></p>
+    <progress id="done" max="1" value="0" hidden></progress>
+    <div class="bar" id="copybar">
+      <label id="namelabel" hidden>Name <input id="copyname" maxlength="100" autocomplete="off"></label>
+      <label id="limitlabel" hidden>Stop after <input id="limit" type="number" min="1" max="100" value="10"> failed reads</label>
+      <button id="copy" hidden></button>
+      <button id="again" hidden>Try the bad blocks again…</button>
+      <button id="pause" hidden>Pause</button>
+    </div>
+    <div class="note" id="confirm" hidden>
+      <p>The drive will try each bad block many times, with more clicking and more wear on the disk. Do this last, when everything else has been copied. Data that is still damaged is kept and marked.</p>
+      <button id="confirmed">Try the bad blocks</button> <button id="cancel">Cancel</button>
+    </div>
+    <details id="logbox" hidden><summary>Messages</summary><pre id="log"></pre></details>
+    <div id="copies"></div>
+  </section>
   <section id="start">
     <h2>See what's on a Zip disk</h2>
     <p>Drop a disk image here, together with its <b>.map</b> file if it has one. The map shows which blocks were copied and which are bad.</p>
@@ -714,6 +741,7 @@ const ZipFiles = (() => {
 
   let source = null, map = null, n = 0, statuses = null, classes = null, chosen = 0, byStatus = true;
   let disk = null, folder = null, file = null, onlyDamaged = false, pictureUrl = "";
+  let viewing = "";  // the copy in the app's folder that is open
   let opening = 0, showing = 0;  // to drop the results of outdated reads
 
   const el = (tag, text) => {
@@ -749,12 +777,16 @@ const ZipFiles = (() => {
       if (mine !== opening) return;
       if (!newSource && !newMap) return;
       if (!newSource) newSource = source;  // a map for the image that is already open
-      const blocks = C.countBlocks(newSource ? newSource.size : 0, newMap);
-      source = newSource; map = newMap; n = blocks;
+      begin(mine, newSource, newMap);
+      viewing = "";
     } catch (e) {
       if (mine === opening) note("error", `Can't open that: ${e.message}.`);
-      return;
     }
+  }
+
+  function begin(mine, newSource, newMap) {
+    const blocks = C.countBlocks(newSource ? newSource.size : 0, newMap);
+    source = newSource; map = newMap; n = blocks;
     statuses = map ? C.blockStatuses(map, n) : null;
     disk = folder = file = null;
     onlyDamaged = false;
@@ -810,6 +842,9 @@ const ZipFiles = (() => {
       return;
     }
     if (mine !== opening) return;
+    const same = (e) => (e && found.entries.find((x) => x.folder === e.folder && found.path(x) === disk.path(e))) || null;
+    folder = same(folder);  // the list may have been made again, during a copy
+    file = same(file);
     disk = found;
     for (const e of disk.entries) e.damage = disk.damage(e);
     disk.damaged = disk.entries.filter((e) => e.damage.blocks || e.damage.unknown);
@@ -918,6 +953,201 @@ const ZipFiles = (() => {
 
   const unreadable = () => note("error", "The image can't be read any more. It may have changed since you opened it, "
     + "for example because it is still being copied. Open it again.");
+
+  // ---- the drive, when the page comes from the app (zipscope.py)
+
+  const served = location.protocol === "http:";
+  let run = 0, next = 0, watch = null, busy = "", filesAt = 0, closed = false;
+
+  const copySource = (name, size) => ({
+    name, size,
+    async read(pos, length) {
+      const parts = [], end = Math.min(size, pos + length);
+      for (; pos < end; pos += READ) {
+        const r = await fetch(`data/${encodeURIComponent(name)}?pos=${pos}&size=${Math.min(READ, end - pos)}`);
+        if (!r.ok) throw new Error("the app can't read the image");
+        parts.push(new Uint8Array(await r.arrayBuffer()));
+      }
+      const out = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
+      let at = 0;
+      for (const p of parts) { out.set(p, at); at += p.length; }
+      return out;
+    },
+  });
+
+  async function openCopy(name) {
+    const mine = ++opening;
+    note("error", "");
+    try {
+      const r = await fetch(`map/${encodeURIComponent(name)}`);
+      if (!r.ok) throw new Error("its map is missing");
+      const newMap = C.parseMap(await r.text());
+      if (mine !== opening) return;
+      begin(mine, copySource(name, newMap.size), newMap);
+      viewing = name;
+      next = 0;  // the map may be older than the last changes
+      filesAt = Date.now();
+    } catch (e) {
+      if (mine === opening) note("error", `Can't open ${name}: ${e.message}.`);
+    }
+  }
+
+  async function applyChanges(changes) {
+    const mine = opening, CODE = { "+": STATUS.copied, "?": STATUS.untried, "*": STATUS.failed, "/": STATUS.failed, "-": STATUS.bad, "~": STATUS.damaged };
+    const ranges = [];
+    for (const [pos, size, status] of changes) {
+      const first = pos / BLOCK, end = first + size / BLOCK, last = ranges[ranges.length - 1];
+      statuses.fill(CODE[status], first, end);
+      if (CODE[status] !== STATUS.copied) classes.fill(CLASS.missing, first, end);
+      else if (last && last[1] === first) last[1] = end;
+      else ranges.push([first, end]);
+    }
+    for (const [first, end] of ranges) {
+      const data = await source.read(first * BLOCK, (end - first) * BLOCK);
+      if (mine !== opening) return;
+      C.classifyInto(classes, statuses, first, data);
+    }
+    showTotals();
+    showProblems(C.problems(statuses));
+    if (changes.some(([pos, size]) => pos <= chosen * BLOCK && chosen * BLOCK < pos + size)) show(); else paint();
+  }
+
+  async function act(action, args = {}) {
+    $("confirm").hidden = true;
+    note("error", "");
+    refused = "";
+    try {
+      const r = await fetch(action, { method: "POST", headers: { "X-ZipScope": "1" }, body: JSON.stringify(args) });
+      if (!r.ok) refused = `That didn't work: ${await r.text()}.`;
+      else if (action === "quit") closed = true;
+    } catch (e) { /* the next poll tells */ }
+    await poll();
+  }
+  let refused = "", polling = null;
+
+  function poll() {  // one at a time, and always one that starts after the call
+    const turn = (polling || Promise.resolve()).then(ask);
+    polling = turn;
+    return turn;
+  }
+
+  async function ask() {
+    if (closed) {
+      $("says").textContent = "ZipScope is closed. You can close this page.";
+      for (const id of ["check", "eject", "quit"]) $(id).disabled = true;
+      for (const id of ["namelabel", "limitlabel", "copy", "again", "pause", "done"]) $(id).hidden = true;
+      $("copies").replaceChildren();
+      return;
+    }
+    let s;
+    try {
+      s = await (await fetch(`state?since=${next}`)).json();
+    } catch (e) {
+      $("says").textContent = "The ZipScope app isn't running any more. Start it again.";
+      for (const id of ["check", "eject", "quit", "copy", "again", "pause"]) $(id).disabled = true;
+      return;
+    }
+    showDrive(s);
+    const c = s.copy, ended = busy === "copy" && s.busy !== "copy";
+    busy = s.busy;
+    try {
+      if (c && c.run !== run) {  // a new copy: watch it as soon as there is something to see
+        run = c.run;
+        next = 0;
+        watch = opening;
+      }
+      if (c && c.size && watch !== null) {
+        const still = watch === opening;  // unless something else was opened meanwhile
+        watch = null;
+        if (still) await openCopy(c.name);
+        if (s.busy) return;
+      }
+      if (ended && viewing === c.name) await openCopy(c.name);
+      else if (c && c.run === run && viewing === c.name && c.changes.length && next + c.changes.length === c.next) {
+        next = c.next;
+        await applyChanges(c.changes);
+        if (Date.now() - filesAt > 30000) { filesAt = Date.now(); findFiles(opening); }
+      }
+    } catch (e) {
+      unreadable();
+    }
+  }
+
+  function showDrive(s) {
+    const d = s.drive, c = s.copy, idle = !s.busy, ready = d.status === "ready" && idle;
+    const mine = s.disks.find((x) => x.name === d.copy);
+    const words = (t) => t.replace(/run the same command again/g, "press Continue");
+    const sentence = (t) => t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? "" : ".");
+    const log = c ? c.log.filter((l) => !l.startsWith("interrupted;")).map(words) : [];
+    let says;
+    if (!s.board) says = "The board isn't connected. Plug in its USB cable.";
+    else if (s.busy === "check") says = "Checking the drive…";
+    else if (s.busy === "eject") says = "Ejecting the disk…";
+    else if (s.pausing) says = "Pausing…";
+    else if (s.busy === "copy") {
+      says = `Copying ${c.name}: ${c.size ? C.percent(c.done, c.size) : "starting"}`;
+      if (c.rate) says += `, ${Math.round(c.rate / 1000)} KB/s, about ${Math.max(1, Math.round(c.left / 60))} min left`;
+      if (c.errors) says += `, ${c.errors} failed reads`;
+      says += ". One click per failed read is normal. If it clicks again and again without a failed read here, turn the drive off.";
+    } else {
+      if (d.status === "ready") {
+        says = `Disk in the drive: ${C.size(d.blocks)}` + (d.spares ? `, spare sectors ${d.spares[0]} and ${d.spares[1]}` : "") + ". "
+          + (mine ? `You have a copy of it: ${mine.name}, ${mine.percent}%.` : "No copy of it yet.");
+      } else if (d.status === "error") says = `The drive can't be used: ${d.message}.`;
+      else says = d.message || "Put a disk in, wait until it is quiet, then check the drive.";
+      const result = c && c.run !== hushed && c.result;
+      if (result === "stopped" && mine && !mine.left) says = `Everything readable has been copied. Bad blocks: ${number(mine.bad)}. ${says}`;
+      else if (result === "stopped" || result === "failed") says = `${log.filter((l) => !/could not be read \(|^(bad blocks|damaged data|not complete|everything else)/.test(l)).map(sentence).join(" ")} ${says}`;
+      if (result === "complete") says = `The copy is complete. ${says}`;
+      if (result === "paused") says = `The copy is paused. ${says}`;
+    }
+    if (refused) says = `${refused} ${says}`;
+    if ($("says").textContent !== says) $("says").textContent = says;  // or a screen reader repeats it
+    $("done").hidden = s.busy !== "copy";
+    if (c && c.size) $("done").value = c.done / c.size;
+    $("check").disabled = $("eject").disabled = !idle || !s.board;
+    $("quit").disabled = !idle;
+    $("pause").hidden = s.busy !== "copy";
+    $("pause").disabled = s.pausing;
+    $("copy").hidden = !ready || Boolean(mine && !mine.left);
+    $("copy").disabled = false;
+    $("copy").textContent = mine ? "Continue the copy" : "Copy this disk";
+    $("namelabel").hidden = !ready || Boolean(mine);
+    $("again").hidden = !ready || !mine || mine.left > 0 || !mine.again;
+    $("again").disabled = false;
+    $("limitlabel").hidden = $("copy").hidden && $("again").hidden;
+    if (!ready) $("confirm").hidden = true;
+    $("logbox").hidden = !log.length;
+    if ($("log").textContent !== log.join("\n")) $("log").textContent = log.join("\n");
+    const list = JSON.stringify(s.disks);
+    if (list === listed) return;  // leave the buttons alone while someone uses them
+    listed = list;
+    $("copies").replaceChildren(...(s.disks.length ? [`Copies in ${s.folder}:`] : []), ...s.disks.map((x) => {
+      const box = el("span"), go = el("button", x.name);
+      go.disabled = x.percent === null;
+      go.onclick = () => openCopy(x.name);
+      box.append(go, x.percent === null ? " no map" : ` ${x.percent}%`);
+      return box;
+    }));
+  }
+  let listed = "", hushed = 0;  // hushed: the copy whose result is old news
+
+  if (served) {
+    const day = new Date(), two = (x) => String(x).padStart(2, "0");
+    $("copyname").value = `Zip disk ${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`;
+    const copy = (more) => act("copy", { name: $("copyname").value.trim(), max_errors: Number($("limit").value), ...more });
+    const hush = (action) => () => { hushed = run; act(action); };
+    $("check").onclick = hush("check");
+    $("eject").onclick = hush("eject");
+    $("quit").onclick = () => act("quit");
+    $("pause").onclick = () => act("pause");
+    $("copy").onclick = () => copy({});
+    $("again").onclick = () => { $("confirm").hidden = false; };
+    $("cancel").onclick = () => { $("confirm").hidden = true; };
+    $("confirmed").onclick = () => copy({ last_resort: true });
+    $("drivebox").hidden = false;
+    (async () => { while (!closed) { await poll(); await new Promise((r) => setTimeout(r, 500)); } })();
+  }
 
   // ---- drawing
 

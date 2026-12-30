@@ -11,11 +11,13 @@ import argparse
 import fcntl
 import glob
 import hashlib
+import json
 import os
 import pathlib
 import random
 import re
 import select
+import signal
 import subprocess
 import sys
 import termios
@@ -82,6 +84,7 @@ class Map:
         self.tried = set()      # blocks that had their last resort
         self.damaged = set()    # bad blocks with damaged data in the image
         self.unconfirmed = None # failed read whose check isn't done: position, size, status if bad
+        self.changes = []       # areas set since the last report; for --events
 
     @property
     def size(self):
@@ -107,6 +110,7 @@ class Map:
                 p, n = p0, n0 + n
             merged.append((p, n, s))
         self.areas = merged  # in one step: Ctrl-C can come at any time
+        self.changes.append((pos, size, status))
 
     def save(self, path):
         todo = [p for p, _, s in self.areas if s == "?"]
@@ -316,6 +320,16 @@ class Board:
             return None
         return bytes.fromhex(words[1])
 
+    def command(self, text, seconds):
+        """Runs a console command. Returns the lines it printed, without its echo."""
+        self._drain(0.5)
+        self._send(f"\x15{text}\r")
+        deadline = time.monotonic() + seconds
+        while not self.buf.endswith(b"\n> "):
+            self._fill(deadline)
+        lines, self.buf = self.buf.decode("latin-1").replace("\r", "").split("\n")[:-1], b""
+        return [w for w in lines if w.strip() and w.lstrip("> ") != text]
+
     def stop(self):
         """Ends the session; the board then restores the drive's settings."""
         if not self.serving:
@@ -354,10 +368,11 @@ def find_port():
 
 
 class Copy:
-    def __init__(self, board, image, map_path, check_every, same_disk, max_errors, last_resort):
+    def __init__(self, board, image, map_path, check_every, same_disk, max_errors, last_resort, events=False):
         self.board, self.image, self.map_path = board, image, map_path
         self.check_every, self.same_disk = check_every, same_disk
         self.max_errors, self.last_resort = max_errors, last_resort
+        self.events = events  # reports for a program instead of a person
         self.file = self.map = None
         self.warned = False
         self.current = None  # the read in progress: position, size, status if it fails
@@ -429,6 +444,14 @@ class Copy:
         done, size = self.map.total("+"), self.map.size
         rate = self.new_bytes / max(time.monotonic() - self.started, 0.001)
         left = self.map.total("?") / rate if rate else 0
+        if self.events:
+            changes, self.map.changes = self.map.changes, []
+            self.file.flush()  # whoever hears of a block may read it from the image
+            changes = [(p, n, "~" if s == "-" and p // BLOCK in self.map.damaged else s) for p, n, s in changes]
+            print(json.dumps({"done": done, "size": size, "rate": round(rate), "left": round(left), "errors": self.errors,
+                              "spares": self.map.spares, "changes": changes}), flush=True)
+            return
+        self.map.changes.clear()
         print(f"\r{done * 100 / size:5.1f}%  {done / 1e6:.1f} of {size / 1e6:.1f} MB  {rate / 1e3:.0f} KB/s  "
               f"{left / 60:.0f} min left  bad: {sum(map(self.map.total, '*/-')) / 1e3:.0f} KB   ", end=end, flush=True)
 
@@ -678,6 +701,7 @@ def main():
                     help="at the end, try each bad block once with the drive's own retries, and keep damaged data")
     ap.add_argument("--same-disk", action="store_true",
                     help="go on with a disk that has no usable serial number")
+    ap.add_argument("--events", action="store_true", help=argparse.SUPPRESS)  # for zipscope.py
     args = ap.parse_args()
     map_path = args.map or args.image.with_name(args.image.name + ".map")
     if os.path.exists("/usr/bin/caffeinate"):  # no sleep while this program runs
@@ -695,15 +719,18 @@ def main():
                 raise
             board.start()  # that was the end of an earlier session
         copy = Copy(board, args.image, map_path, args.check_every, args.same_disk, args.max_errors,
-                    args.last_resort)
+                    args.last_resort, args.events)
         copy.open()
         status = 1
+        if args.events:
+            copy.progress()
         copy.run()
         status = 0 if copy.map.total("+") == copy.map.size else 1
     except (Problem, OSError) as e:
         say(e)
     except KeyboardInterrupt:
         print("\ninterrupted; run the same command again to go on")
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # nothing may interrupt saving and restoring the settings
     try:
         if copy and copy.map:
             copy.progress("\n")

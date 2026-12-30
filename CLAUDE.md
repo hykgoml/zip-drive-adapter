@@ -91,7 +91,9 @@ DB25 pins 18–25 are GND.
 - **ZipScope, steps 1 and 2:** `tools/zipscope.html`, a one-file viewer for disk images and their ddrescue maps: block map, contents, hex, files (FAT12, FAT16, HFS, HFS+), and which files are damaged. No packages, no network. Reads both real test images like macOS does.
   - The healthy test disk is a reference disk: each sector holds its own address and a CRC-32. Never write to it.
   - Tests: `node --test tools/test_zipscope.js tools/test_zipscope_files.js` (also in ctest) and `node --test tools/test_zipscope_page.js` (headless Chrome, by hand).
-  - Next: a live view during a copy; later the same page over Wi-Fi from a Pico 2 W (same pins; the Wi-Fi chip uses only GP23, 24, 25 and 29). Spec: `docs/superpowers/specs/2026-12-29-zipscope-design.md`.
+  - Next: search for erased files; later the same page over Wi-Fi from a Pico 2 W (same pins; the Wi-Fi chip uses only GP23, 24, 25 and 29). Spec: `docs/superpowers/specs/2026-12-29-zipscope-design.md`.
+- **ZipScope app:** `ZipScope.command` starts `tools/zipscope.py`, a local web server (127.0.0.1, random key in the address) that serves the page with a drive panel: check, copy with live map, pause, eject. Copies go to `~/Documents/Zip Disks`. It runs `zipimage.py --events` for the copy, in its own process. Passing with the simulated drive; **not yet tried on the real drive**.
+  - Tests: `tools/test_zipscope_app.py` (in ctest) and the page test. To try it without hardware: `python3 tools/test_zipscope_app.py serve blocks=6000 bad=1500 bad_count=2`. Spec: `docs/superpowers/specs/2026-12-29-zipscope-app-design.md`.
 - **Next:** rescue step 4 (READ LONG), later USB MSC (read-only first).
 
 ## Firmware plan (bridge, not started)
