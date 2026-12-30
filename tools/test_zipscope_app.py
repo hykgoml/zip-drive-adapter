@@ -382,6 +382,45 @@ class CheckTest(unittest.TestCase):
             app.run(app.check)
         self.assertEqual((app.drive["status"], app.drive["message"]), ("error", zipimage.POWER_ADVICE))
 
+    def test_pause_waits_until_the_copy_can_handle_it(self):
+        app = zipscope.App(pathlib.Path("/nowhere"), "port")
+        app.busy, app.process, app.ready = "copy", mock.Mock(), False
+        app.pause()
+        app.process.send_signal.assert_not_called()  # it would end the starting program
+        app.heard({}, '{"ready": true}')
+        app.process.send_signal.assert_called_once_with(signal.SIGINT)
+
+    def test_interrupted_start_ends_the_session(self):
+        """Pause can come after "rescue serve" was sent and before its answer."""
+        for wait in 0, 0.02, 0.1, 0.5:
+            sim = Board(blocks=640)
+            board = zipimage.Board(sim.port)
+
+            def interrupted(deadline):
+                time.sleep(wait)
+                raise KeyboardInterrupt
+
+            with mock.patch.object(board, "_line", interrupted), self.assertRaises(KeyboardInterrupt):
+                board.start()
+            board.stop()
+            self.assertFalse(board.unsure, wait)
+            self.assertIn("ok", board.command("status", 5)[-1], wait)  # the console is back, so the session is over
+            board.close()
+            self.assertIn("mode=C816 errors=0", sim.close(), wait)
+
+    def test_a_block_is_in_the_image_before_it_is_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            image = pathlib.Path(d) / "x.img"
+            with open(image, "x+b") as f, mock.patch("builtins.print") as report:
+                copy = zipimage.Copy.__new__(zipimage.Copy)
+                copy.map, copy.file, copy.events = zipimage.Map(1024, "", "x.img"), f, True
+                copy.new_bytes, copy.started, copy.errors = 512, 0, 0
+                f.write(b"z" * 512)  # one block stays in Python's buffer
+                seen = []
+                report.side_effect = lambda *a, **k: seen.append(image.read_bytes())
+                copy.progress()
+            self.assertEqual(seen, [b"z" * 512])
+
     def test_unexpected_errors_are_shown(self):
         app = zipscope.App(pathlib.Path("/nowhere"), "port")
         app.busy = "check"
