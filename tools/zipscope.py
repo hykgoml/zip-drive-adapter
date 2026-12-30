@@ -25,6 +25,8 @@ import zipimage
 
 HERE = pathlib.Path(__file__).resolve().parent
 MOST_DATA = 1 << 22  # bytes per request
+ROUTINE = re.compile(r"blocks? \d.* could not be read|bad blocks: |damaged data was saved|everything else has|not complete; |"
+                     r"complete: |SHA-256: |interrupted; |stopping after \d+ failed reads")
 CLOSE_S = 90         # longer than zipimage.py needs to give up on a drive
 
 
@@ -41,7 +43,9 @@ class App:
         self.busy = ""        # "check", "copy" or "eject"
         self.worker = None
         self.process = None   # the running zipimage.py
+        self.ready = False    # it handles a pause
         self.pausing = False
+        self.serial = ""      # of the disk that was checked; never sent to the page
         self.closing = threading.Event()
         self.drive = self.unknown()
         self.copy = None
@@ -105,15 +109,15 @@ class App:
             if self.busy or self.closing.is_set():
                 raise Refused(409, "the drive is busy")
             self.busy = what
-            self.worker = threading.Thread(target=self.run, args=(work, *args))
+            self.worker = threading.Thread(target=self.run, args=(work, *args), daemon=False)
             self.worker.start()
 
     def run(self, work, *args):
         try:
             work(*args)
-        except (zipimage.Problem, OSError) as e:
+        except Exception as e:  # whatever it is, the page must not go on showing the old state
             with self.lock:
-                self.drive = self.unknown("error", str(e))
+                self.drive = self.unknown("error", str(e) or repr(e))
         finally:
             with self.lock:
                 self.busy = ""
@@ -124,11 +128,14 @@ class App:
         board = zipimage.Board(self.port or zipimage.find_port())
         try:
             try:
-                return work(board)
+                result = work(board)
             finally:
                 board.stop()
-        except zipimage.Problem as e:
             if board.unsure:
+                raise zipimage.Problem(zipimage.POWER_ADVICE)
+            return result
+        except zipimage.Problem as e:
+            if board.unsure and zipimage.POWER_ADVICE not in str(e):
                 raise zipimage.Problem(f"{e}; {zipimage.POWER_ADVICE}") from None
             raise
         finally:
@@ -148,9 +155,11 @@ class App:
         found = None
         for p in self.images():
             m = self.load_map(p)
-            if m and health.serial and m.serial == health.serial and m.size == blocks * zipimage.BLOCK:
+            if m and health.serial and m.serial == health.serial and m.size == blocks * zipimage.BLOCK \
+                    and m.image == p.name:  # zipimage.py refuses renamed images
                 found = p.name
         with self.lock:
+            self.serial = health.serial
             self.drive = dict(self.unknown("ready"), blocks=blocks, spares=health.spares, copy=found)
 
     def eject(self):
@@ -180,33 +189,33 @@ class App:
             # A new list: the page may still be asking about the last copy's.
             before = self.copy["run"] if self.copy else 0
             self.copy = {"run": before + 1, "name": image.name, "done": 0, "size": 0, "rate": 0, "left": 0, "errors": 0,
-                         "changes": [], "log": [], "result": ""}
+                         "changes": [], "log": [], "warnings": [], "result": ""}
             self.begin("copy", self.run_copy, image, max_errors, last_resort)
 
     def run_copy(self, image, max_errors, last_resort):
         copy = self.copy
+        code = 2
         try:
             args = [sys.executable, "-u", str(HERE / "zipimage.py"), "--events", "--max-errors", str(max_errors),
                     "--port", self.port or zipimage.find_port(), *(["--last-resort"] if last_resort else []), "--", str(image)]
             with self.lock:
                 # In a session of its own, so that Ctrl-C in the window reaches only this program.
+                self.ready = False
                 self.process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                                stderr=subprocess.STDOUT, start_new_session=True)
-                if self.pausing:
-                    self.process.send_signal(signal.SIGINT)
+                                                stderr=subprocess.STDOUT, start_new_session=True,
+                                                env=dict(os.environ, ZIPSCOPE_SERIAL=self.serial))
             for line in self.process.stdout:
                 self.heard(copy, line.decode(errors="replace").strip())
             code = self.process.wait()
         except (zipimage.Problem, OSError) as e:
-            code = 2
             self.heard(copy, str(e))
         with self.lock:
             self.process = None
-            copy["result"] = "complete" if code == 0 else "failed" if code != 1 else "paused" if self.pausing else "stopped"
-            if code in (0, 1):
+            copy["result"] = "complete" if code == 0 else "paused" if self.pausing else "stopped" if code == 1 else "failed"
+            if copy["warnings"] or (code not in (0, 1) and not self.pausing):
+                self.drive = self.unknown()  # a new check comes first
+            elif self.image(image.name):
                 self.drive = dict(self.drive, copy=image.name)
-            else:
-                self.drive = self.unknown()
 
     def heard(self, copy, line):
         """One line from zipimage.py: a report, or words for the person."""
@@ -216,6 +225,11 @@ class App:
                     news = json.loads(line)
                 except ValueError:
                     return  # cut short by a pause; the map has it all
+                if "ready" in news:
+                    self.ready = True
+                    if self.pausing:
+                        self.process.send_signal(signal.SIGINT)
+                    return
                 copy["changes"] += news.pop("changes")
                 spares = news.pop("spares")
                 if spares:
@@ -223,6 +237,8 @@ class App:
                 copy.update(news)
             elif line:
                 copy["log"] = (copy["log"] + [line])[-200:]
+                if not ROUTINE.match(line):  # anything unusual counts as a warning, so that none gets lost
+                    copy["warnings"] = (copy["warnings"] + [line])[-10:]
 
     def pause(self):
         with self.lock:
@@ -230,7 +246,7 @@ class App:
                 raise Refused(409, "nothing is being copied")
             if not self.pausing:  # a second signal could interrupt the saving
                 self.pausing = True
-                if self.process:
+                if self.process and self.ready:  # otherwise when it is
                     self.process.send_signal(signal.SIGINT)
 
     def quit(self):
@@ -245,9 +261,12 @@ class App:
             self.closing.set()
             worker = self.worker
             if self.busy == "copy":
-                print("pausing the copy...", flush=True)
                 self.pause()
-        if worker:
+        if worker and worker.is_alive():
+            try:
+                print("waiting for the drive...", flush=True)
+            except OSError:
+                os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())  # the window is gone
             worker.join(CLOSE_S)
 
 
@@ -258,10 +277,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def answer(self, status, content=b"", kind="text/plain; charset=utf-8"):
+    def answer(self, status, content=b"", kind="text/plain; charset=utf-8", **headers):
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(content)))
+        for name, value in headers.items():
+            self.send_header(name.replace("_", "-"), value)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")  # the address holds the key
@@ -305,7 +326,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         self.answer(200, f.read(size), "application/octet-stream")
                 else:
                     text = image.with_name(image.name + ".map").read_text(encoding="utf-8")
-                    self.answer(200, re.sub(r"(?m)^# zip serial:.*\n", "", text).encode())
+                    self.answer(200, re.sub(r"(?m)^# zip serial:.*\n", "", text).encode(),
+                                X_Image_Size=str(image.stat().st_size))  # after the map: it only grows
             else:
                 self.answer(404)
         except (KeyError, ValueError):
@@ -372,10 +394,7 @@ def main():
         webbrowser.open(url)
     while not signals and not app.closing.wait(0.5):
         pass
-    try:
-        app.close()
-    except OSError:
-        pass  # the window is gone, and with it our output
+    app.close()
     server.shutdown()
 
 

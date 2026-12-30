@@ -313,6 +313,27 @@ test("name already used, and stopping at the limit", async (t) => {
   events.length = 0;  // Chrome logs the refused request
 });
 
+test("warnings are always shown", async (t) => {
+  await app(t, "blocks=640", "bad=200", "bad_count=2", "break=78");
+  await press("check");
+  await press("copy");
+  await says(/Everything readable/, 20);
+  await press("again");
+  await press("confirmed");
+  await says(/may be failing.*don't put in other disks/, 20);
+  assert.doesNotMatch(await text("says"), /Everything readable/);
+  assert.equal(await run(`document.getElementById("again").hidden && document.getElementById("copy").hidden`), true);
+});
+
+test("a pause that leaves the settings", async (t) => {
+  await app(t, "blocks=6000", "no_restore=3");
+  await press("check");
+  await press("copy");
+  await until(`+(/([\\d.]+)%/.exec(document.getElementById("totals").textContent) || [])[1] > 0`);
+  await press("pause");
+  await says(/turn its power off and on.*paused/, 20);
+});
+
 // SHOT=folder SHOT_FILES=a.img,a.img.map saves pictures of the page with real files, and the time taken.
 test("pictures", { skip: !process.env.SHOT }, async () => {
   const start = Date.now();

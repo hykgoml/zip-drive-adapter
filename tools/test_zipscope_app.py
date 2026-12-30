@@ -5,18 +5,23 @@
 import json
 import os
 import pathlib
+import pty
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import zipimage  # noqa: E402
+import zipscope  # noqa: E402
 from test_zipimage import Board, disk  # noqa: E402
 
 APP = HERE / "zipscope.py"
@@ -111,6 +116,8 @@ class AppTest(unittest.TestCase):
         s = app.idle()
         self.assertEqual((s["drive"]["status"], s["drive"]["message"]), ("unknown", "The disk was ejected."))
         self.assertEqual(app.do("copy", name="Other"), 409)
+        app.do("eject")
+        self.assertEqual(app.idle()["drive"]["status"], "error")  # nothing left to eject
         app.do("check")
         s = app.idle()
         self.assertEqual(s["drive"]["status"], "error")
@@ -189,12 +196,14 @@ class AppTest(unittest.TestCase):
     def test_killed_app_stops_the_copy(self):
         app = self.start(blocks=6000)
         self.copy()
-        app.wait(lambda s: s["copy"] and s["copy"]["done"] > 0)
+        done = app.wait(lambda s: s["copy"] and s["copy"]["done"] > 0)["copy"]["done"]
         app.p.kill()
         app.p.wait()
         time.sleep(3)
         self.finish()  # checks that the settings are restored
-        self.assertLess(zipimage.Map.load(self.folder / "My disk.img.map").total("+"), 6000 * 512)
+        copied = zipimage.Map.load(self.folder / "My disk.img.map").total("+")
+        self.assertGreaterEqual(copied, done)  # saved, although nobody listens any more
+        self.assertLess(copied, 6000 * 512)
 
     def test_quit(self):
         app = self.start()
@@ -254,6 +263,100 @@ class AppTest(unittest.TestCase):
         self.assertEqual(app.state()["busy"], "")
         self.assertTrue(root.startswith("http://127.0.0.1:"))
 
+    def test_warnings_are_told_apart_from_routine(self):
+        app = self.start(blocks=640, bad=200, bad_count=2, **{"break": 78})  # the drive fails for good at read 78
+        self.copy()
+        s = app.idle()
+        self.assertEqual((s["copy"]["result"], s["copy"]["warnings"]), ("stopped", []))
+        self.assertEqual(s["disks"][0]["left"], 0)
+        app.do("copy", last_resort=True)
+        s = app.idle()
+        while s["drive"]["status"] == "ready" and s["disks"][0]["again"]:
+            app.do("copy", last_resort=True)
+            s = app.idle()
+        self.assertIn("may be failing", " ".join(s["copy"]["warnings"]))
+        self.assertEqual(s["drive"]["status"], "unknown")  # nothing goes on without a new check
+
+    def test_closing_the_window(self):
+        """The terminal is gone, so printing fails; the copy must still be paused and waited for."""
+        self.start(blocks=6000)
+        self.app.close()
+        master, slave = pty.openpty()
+        p = subprocess.Popen([sys.executable, str(APP), "--no-browser", "--folder", str(self.folder), "--port", self.board.port],
+                             stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        os.close(slave)
+        self.app.p, line = p, b""
+        while not line.endswith(b"\n"):
+            line += os.read(master, 1000)
+        self.app.url = line.decode().split()[-1]
+        self.copy()
+        done = self.app.wait(lambda s: s["copy"] and s["copy"]["done"] > 0)["copy"]["done"]
+        os.close(master)
+        p.send_signal(signal.SIGHUP)
+        self.assertEqual(p.wait(timeout=30), 0)
+        port = zipimage.Board(self.board.port)  # free already: nothing is left behind
+        port.close()
+        self.assertGreaterEqual(zipimage.Map.load(self.folder / "My disk.img.map").total("+"), done)
+        self.app = None
+        self.assertIn("mode=C816 errors=0", self.board.close())
+
+    def test_pause_at_once(self):
+        app = self.start(blocks=6000)
+        for wait in 0, 0.1, 0.3, 0.6:
+            self.copy()
+            time.sleep(wait)
+            self.assertEqual(app.do("pause"), 200)
+            s = app.idle()
+            self.assertEqual((s["copy"]["result"], s["drive"]["status"], s["copy"]["warnings"]), ("paused", "ready", []), wait)
+            self.assertNotIn("Traceback", " ".join(s["copy"]["log"]))
+
+    def test_disk_changed_after_the_check(self):
+        with tempfile.TemporaryDirectory() as d:
+            port = pathlib.Path(d) / "port"  # leads to one simulated drive, then to another
+            first = Board(blocks=640, serial="DISKA1")
+            port.symlink_to(first.port)
+            app = self.start(port=str(port))
+            app.do("check")
+            app.idle()
+            first.close()
+            self.board = Board(blocks=640, serial="DISKB2")
+            port.unlink()
+            port.symlink_to(self.board.port)
+            app.do("copy", name="Disk A")
+            s = app.idle()
+            self.assertIn("not the disk that was checked", " ".join(s["copy"]["warnings"]))
+            self.assertFalse((self.folder / "Disk A.img").exists())
+
+    def test_other_disks_are_not_mistaken_for_this_one(self):
+        app = self.start(blocks=64)
+        self.folder.mkdir()
+        for name, serial, image in ("other", "SOMETHING0000001", "other.img"), ("renamed", "SIMULATED000000001", "before.img"):
+            (self.folder / f"{name}.img").write_bytes(b"")
+            zipimage.Map(64 * 512, serial, image).save(self.folder / f"{name}.img.map")
+        app.do("check")
+        self.assertIsNone(app.idle()["drive"]["copy"])
+
+    def test_reported_blocks_are_in_the_image(self):
+        app = self.start(blocks=2000)
+        self.copy()
+        want, since = disk(2000), 0
+        while True:
+            s = app.state(since)
+            for pos, size, status in s["copy"]["changes"]:
+                self.assertEqual(app.request(f"data/My%20disk.img?pos={pos}&size={size}")[1], want[pos:pos + size])
+            since = s["copy"]["next"]
+            if not s["busy"]:
+                break
+        self.assertGreater(since, 10)
+
+    def test_size_of_a_short_image(self):
+        app = self.start(blocks=640)
+        self.copy()
+        app.idle()
+        os.truncate(self.folder / "My disk.img", 1000)
+        with urllib.request.urlopen(app.url + "map/My%20disk.img") as r:
+            self.assertEqual(r.headers["X-Image-Size"], "1000")
+
     def test_advice_when_settings_may_be_left(self):
         app = self.start(blocks=640, die=5, dead=1, no_restore=3)
         self.copy()
@@ -261,6 +364,54 @@ class AppTest(unittest.TestCase):
         app.close()
         self.app = None
         self.board.close()
+
+
+class CheckTest(unittest.TestCase):
+    def test_check_tells_when_settings_are_left(self):
+        class LeftBoard:
+            blocks, unsure = 640, False
+
+            def __init__(self, port): pass
+            def start(self): pass
+            def status(self): return None
+            def stop(self): self.unsure = True  # as when the board says that it could not confirm them
+            def close(self): pass
+
+        app = zipscope.App(pathlib.Path("/nowhere"), "port")
+        with mock.patch.object(zipimage, "Board", LeftBoard):
+            app.run(app.check)
+        self.assertEqual((app.drive["status"], app.drive["message"]), ("error", zipimage.POWER_ADVICE))
+
+    def test_unexpected_errors_are_shown(self):
+        app = zipscope.App(pathlib.Path("/nowhere"), "port")
+        app.busy = "check"
+        app.run(lambda: 1 // 0)
+        self.assertEqual((app.drive["status"], app.busy), ("error", ""))
+
+
+class CommandTest(unittest.TestCase):
+    def test_command_waits_for_its_own_prompt(self):
+        """The console answers ^U with a prompt of its own, which must not count as the end."""
+        ours, console = socket.socketpair()
+        board = zipimage.Board.__new__(zipimage.Board)
+        board.fd, board.buf = ours.fileno(), b""
+
+        def answer():
+            heard = b""
+            while b"\r" not in heard:
+                new = console.recv(100)
+                heard += new
+                if b"\x15" in new:
+                    console.send(b"\r\n> ")
+            time.sleep(0.4)
+            for part in b"eject\r\n", b"Disk: ejec", b"ted\r\nok\r\n", b"> ":
+                console.send(part)
+                time.sleep(0.05)
+
+        threading.Thread(target=answer, daemon=True).start()
+        self.assertEqual(board.command("eject", 5), ["Disk: ejected", "ok"])
+        ours.close()
+        console.close()
 
 
 def serve(faults):

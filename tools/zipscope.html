@@ -326,7 +326,7 @@ const ZipCore = (() => {
 const ZipFiles = (() => {
   const { BLOCK, STATUS } = ZipCore;
   const OWNER = { none: -1, free: -2, system: -3 };  // otherwise an index into entries
-  const MOST_ENTRIES = 200000;
+  const MOST_ENTRIES = 200000, MOST_BLOCKS = 2 ** 21, MOST_TREE = 2 ** 26, MOST_FOLDER = 2 ** 22;
   const CP437 = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0";
   const macRoman = new TextDecoder("macintosh");
   const view = (bytes) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -353,6 +353,15 @@ const ZipFiles = (() => {
       if (statuses) for (let i = 0; i < count; i++) if (missing(first + i)) out.fill(0, i * BLOCK, (i + 1) * BLOCK);
       return out;
     }
+
+    // All files together can't hold more than the disk. Without this limit, a disk made to cause
+    // trouble (thousands of files that share their blocks) would take hours.
+    let budget = 4 * n + 100000;
+    const spend = (blocks) => {
+      if ((budget -= blocks) >= 0) return true;
+      note("This disk's lists contradict each other, so parts of files are left out.");
+      return false;
+    };
 
     const own = (first, count, who) => owners.fill(who, Math.max(0, first), Math.max(0, Math.min(n, first + count)));
 
@@ -404,6 +413,7 @@ const ZipFiles = (() => {
       if (disk.entries.length >= MOST_ENTRIES) { note("There are too many files to show them all."); return null; }
       entry.index = disk.entries.length;
       entry.name = printable(entry.name);
+      if (!entry.folder) for (const fork of forks(entry)) if (!spend(covered(fork) / BLOCK)) fork.runs = [];
       disk.entries.push(entry);
       if (!entry.folder) for (const fork of forks(entry)) for (const [first, count] of fork.runs) own(first, count, entry.index);
       return entry;
@@ -424,7 +434,7 @@ const ZipFiles = (() => {
       if (!size) return total ? { fat32: true } : null;
       const root = v.getUint16(14, true) + fats * size, rootBlocks = Math.ceil(rootEntries * 32 / BLOCK), data = root + rootBlocks;
       const clusters = Math.floor((total - data) / per);
-      if (!rootEntries || clusters < 1 || clusters >= 65525) return null;
+      if (!rootEntries || clusters < 1 || clusters >= 65525 || clusters * per > MOST_BLOCKS) return null;
       return { per, fats, size, first: v.getUint16(14, true), root, rootBlocks, data, clusters, bits: clusters < 4085 ? 12 : 16 };
     }
 
@@ -445,7 +455,7 @@ const ZipFiles = (() => {
       };
       const chain = (c) => {
         const out = [], seen = new Set();
-        while (c >= 2 && c < units && !seen.has(c)) { seen.add(c); out.push([c, 1]); c = next(c); }
+        while (c >= 2 && c < units && !seen.has(c) && spend(1)) { seen.add(c); out.push([c, 1]); c = next(c); }
         return toRuns(out, base, h.per, units);
       };
       own(start, h.data, OWNER.system);
@@ -461,7 +471,7 @@ const ZipFiles = (() => {
         if (runs.some(([first, count]) => { for (let b = first; b < first + count; b++) if (missing(b)) return true; return false; })) {
           note(`The folder "${parent ? path(parent) : "main folder"}" can't be read completely, so files may be missing from the list.`);
         }
-        const list = await read({ size: Infinity, runs }, 0, Infinity);
+        const list = await read({ size: Infinity, runs }, 0, MOST_FOLDER);
         let long = [], sum = -1;
         for (let at = 0; at < list.length; at += 32) {
           const e = list.subarray(at, at + 32), v = view(e);
@@ -511,7 +521,7 @@ const ZipFiles = (() => {
 
     /** The records in the leaves of a B-tree file. */
     async function records(fork, plus, what) {
-      const all = await read(fork, 0, Infinity), v = view(all), where = [...blocksOf(fork)], out = [];
+      const all = await read(fork, 0, MOST_TREE), v = view(all), where = [...blocksOf(fork)], out = [];
       const warn = () => note(`Part of the disk's ${what} can't be read, so some may be missing.`);
       const good = (from, size) => {
         for (let b = Math.floor(from / BLOCK); b * BLOCK < from + size; b++) if (b >= where.length || missing(where[b])) return false;
@@ -522,6 +532,7 @@ const ZipFiles = (() => {
         const size = v.getUint16(32);
         if (size >= 512 && size <= 32768 && !(size & (size - 1))) { nodeSize = size; node = v.getUint32(24); scan = false; }
       }
+      if (Math.min(fork.size, covered(fork)) > MOST_TREE) warn();
       const seen = new Set(), usable = (k) => {
         const at = k * nodeSize;
         return at + nodeSize <= all.length && good(at, nodeSize) && all[at + 8] === 0xFF && all[at + 9] === 1;
@@ -617,7 +628,7 @@ const ZipFiles = (() => {
 
     async function hfs(start, h) {
       const v = view(h), per = v.getUint32(20) / BLOCK, first = v.getUint16(28), units = v.getUint16(18);
-      if (!Number.isInteger(per) || per < 1 || !units) return false;
+      if (!Number.isInteger(per) || per < 1 || !units || units * per > MOST_BLOCKS) return false;
       if (v.getUint16(124) === 0x482B) {  // an HFS+ volume inside
         const inner = start + first + v.getUint16(126) * per, header = (await load(inner + 2, 1));
         own(start, first + units * per, OWNER.system);
@@ -637,14 +648,14 @@ const ZipFiles = (() => {
 
     async function hfsPlus(start, h) {
       const v = view(h), sign = v.getUint16(0), per = v.getUint32(40) / BLOCK, units = v.getUint32(44);
-      if ((sign !== 0x482B && sign !== 0x4858) || !Number.isInteger(per) || per < 1 || !units || units > n) return false;
+      if ((sign !== 0x482B && sign !== 0x4858) || !Number.isInteger(per) || per < 1 || !units || units * per > MOST_BLOCKS) return false;
       const volume = { kind: "HFS+", name: "", start, plus: true, base: start, per, units };
       const special = (at) => ({ size: v.getUint32(at) * 2 ** 32 + v.getUint32(at + 4),
         runs: toRuns(Array.from({ length: 8 }, (_, i) => [v.getUint32(at + 16 + 8 * i), v.getUint32(at + 20 + 8 * i)]), start, per, units) });
       disk.volumes.push(volume);
       own(start, units * per, OWNER.none);
       const bitmap = special(112), where = [...blocksOf(bitmap)];
-      markFree(await read(bitmap, 0, Infinity), (i) => missing(where[i]), volume);
+      markFree(await read(bitmap, 0, Math.ceil(units / 8)), (i) => missing(where[i]), volume);
       own(start, 3, OWNER.system);
       for (const at of [112, 352, 432]) for (const [first, count] of special(at).runs) own(first, count, OWNER.system);
       await macWith(volume, { extents: special(192), catalog: special(272) });
@@ -834,14 +845,15 @@ const ZipFiles = (() => {
   // ---- files
 
   async function findFiles(mine) {
+    const from = source;
     let found;
     try {
-      found = await ZipFiles.open(source, statuses, n);
+      found = await ZipFiles.open(from, statuses && statuses.slice(), n);  // a copy may be changing them
     } catch (e) {
       if (mine === opening) unreadable();
       return;
     }
-    if (mine !== opening) return;
+    if (mine !== opening || from !== source) return;
     const same = (e) => (e && found.entries.find((x) => x.folder === e.folder && found.path(x) === disk.path(e))) || null;
     folder = same(folder);  // the list may have been made again, during a copy
     file = same(file);
@@ -962,7 +974,7 @@ const ZipFiles = (() => {
   const copySource = (name, size) => ({
     name, size,
     async read(pos, length) {
-      const parts = [], end = Math.min(size, pos + length);
+      const parts = [], end = Math.min(this.size, pos + length);
       for (; pos < end; pos += READ) {
         const r = await fetch(`data/${encodeURIComponent(name)}?pos=${pos}&size=${Math.min(READ, end - pos)}`);
         if (!r.ok) throw new Error("the app can't read the image");
@@ -981,10 +993,11 @@ const ZipFiles = (() => {
     try {
       const r = await fetch(`map/${encodeURIComponent(name)}`);
       if (!r.ok) throw new Error("its map is missing");
-      const newMap = C.parseMap(await r.text());
+      const newMap = C.parseMap(await r.text()), keep = viewing === name && { chosen, byStatus };
       if (mine !== opening) return;
-      begin(mine, copySource(name, newMap.size), newMap);
       viewing = name;
+      begin(mine, copySource(name, Number(r.headers.get("X-Image-Size"))), newMap);
+      if (keep) { byStatus = keep.byStatus; choose(keep.chosen); }  // the same copy again, at its end
       next = 0;  // the map may be older than the last changes
       filesAt = Date.now();
     } catch (e) {
@@ -993,18 +1006,19 @@ const ZipFiles = (() => {
   }
 
   async function applyChanges(changes) {
-    const mine = opening, CODE = { "+": STATUS.copied, "?": STATUS.untried, "*": STATUS.failed, "/": STATUS.failed, "-": STATUS.bad, "~": STATUS.damaged };
+    const from = source, CODE = { "+": STATUS.copied, "?": STATUS.untried, "*": STATUS.failed, "/": STATUS.failed, "-": STATUS.bad, "~": STATUS.damaged };
     const ranges = [];
     for (const [pos, size, status] of changes) {
       const first = pos / BLOCK, end = first + size / BLOCK, last = ranges[ranges.length - 1];
       statuses.fill(CODE[status], first, end);
+      if (CODE[status] !== STATUS.untried) source.size = Math.max(source.size, pos + size);  // the image grew
       if (CODE[status] !== STATUS.copied) classes.fill(CLASS.missing, first, end);
       else if (last && last[1] === first) last[1] = end;
       else ranges.push([first, end]);
     }
     for (const [first, end] of ranges) {
-      const data = await source.read(first * BLOCK, (end - first) * BLOCK);
-      if (mine !== opening) return;
+      const data = await from.read(first * BLOCK, (end - first) * BLOCK);
+      if (from !== source) return;
       C.classifyInto(classes, statuses, first, data);
     }
     showTotals();
@@ -1078,7 +1092,7 @@ const ZipFiles = (() => {
     const mine = s.disks.find((x) => x.name === d.copy);
     const words = (t) => t.replace(/run the same command again/g, "press Continue");
     const sentence = (t) => t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? "" : ".");
-    const log = c ? c.log.filter((l) => !l.startsWith("interrupted;")).map(words) : [];
+    const log = c ? c.log.filter((l) => !l.startsWith("interrupted;")) : [];
     let says;
     if (!s.board) says = "The board isn't connected. Plug in its USB cable.";
     else if (s.busy === "check") says = "Checking the drive…";
@@ -1096,10 +1110,12 @@ const ZipFiles = (() => {
       } else if (d.status === "error") says = `The drive can't be used: ${d.message}.`;
       else says = d.message || "Put a disk in, wait until it is quiet, then check the drive.";
       const result = c && c.run !== hushed && c.result;
-      if (result === "stopped" && mine && !mine.left) says = `Everything readable has been copied. Bad blocks: ${number(mine.bad)}. ${says}`;
-      else if (result === "stopped" || result === "failed") says = `${log.filter((l) => !/could not be read \(|^(bad blocks|damaged data|not complete|everything else)/.test(l)).map(sentence).join(" ")} ${says}`;
+      if (result && d.status === "unknown" && !d.message) says = "To go on, check the drive again.";
+      if (result === "stopped" && !c.warnings.length && mine && !mine.left) says = `Everything readable has been copied. Bad blocks: ${number(mine.bad)}. ${says}`;
+      else if (result === "stopped" || result === "failed") says = `${log.filter((l) => !/could not be read \(|^(bad blocks|damaged data|not complete|everything else)/.test(l) && !c.warnings.includes(l)).map(words).map(sentence).join(" ")} ${says}`;
       if (result === "complete") says = `The copy is complete. ${says}`;
       if (result === "paused") says = `The copy is paused. ${says}`;
+      if (result && c.warnings.length) says = `${c.warnings.map(words).map(sentence).join(" ")} ${says}`;
     }
     if (refused) says = `${refused} ${says}`;
     if ($("says").textContent !== says) $("says").textContent = says;  // or a screen reader repeats it
@@ -1118,7 +1134,7 @@ const ZipFiles = (() => {
     $("limitlabel").hidden = $("copy").hidden && $("again").hidden;
     if (!ready) $("confirm").hidden = true;
     $("logbox").hidden = !log.length;
-    if ($("log").textContent !== log.join("\n")) $("log").textContent = log.join("\n");
+    if ($("log").textContent !== log.map(words).join("\n")) $("log").textContent = log.map(words).join("\n");
     const list = JSON.stringify(s.disks);
     if (list === listed) return;  // leave the buttons alone while someone uses them
     listed = list;
