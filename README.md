@@ -6,6 +6,14 @@ This adapter lets you plug a **parallel-port Iomega Zip 100** into a modern comp
 
 <p align="center"><a href="https://retrorecoveryrestore.com/"><img src="art/qr_retrorecoveryrestore.png" width="120" alt="QR code: retrorecoveryrestore.com"></a><br><a href="https://retrorecoveryrestore.com/">retrorecoveryrestore.com</a></p>
 
+## Working on a real Zip 100
+<p align="center">
+  <img src="images/photo_v0.6_on_zip100.jpg" width="42%" alt="The assembled board plugged straight into the back of a blue Iomega Zip 100 drive, with a Zip disk inside">
+  &nbsp;
+  <img src="images/photo_v0.6_assembled.jpg" width="54%" alt="The assembled v0.6 board: Pico 2, three SN74LVC245AN chips, resistors, status LEDs and the DB25 connector">
+</p>
+<p align="center"><sub>Board v0.6, soldered and running. On the left, it's plugged straight into the "zip" port of a parallel Zip 100 (Z100P2), with no cable between them. It has copied a whole Zip 100 disk twice, and both copies were identical. The PWR LED on this board is red instead of green.</sub></p>
+
 ## Board (v0.6)
 <p align="center">
   <img src="images/render_v0.6_top.png" width="45%" alt="Board v0.6, top side">
@@ -30,7 +38,7 @@ DB25 is just the connector shape, and several incompatible interfaces use it. Th
 | **RS-232 serial on DB25**: modems, terminals | ❌ **Can damage the board.** Serial uses about ±12V, and the 74LVC245 buffers only tolerate roughly −0.5V to 6.5V. |
 | **SCSI on DB25**: Mac-style SCSI, *including the SCSI Zip 100* | ❌ **Don't plug it in.** The pinout is completely different, and SCSI puts +5V termination power on pin 25, which this board ties to ground. |
 
-**Check your Zip before you connect it.** The SCSI Zip 100 uses the same DB25 connector as the parallel one. The SCSI model has two DB25 ports plus SCSI ID and termination switches on the back. The parallel model has a single DB25 and is labelled as a parallel-port drive.
+**Check your Zip before you connect it.** The SCSI Zip 100 uses the same DB25 connector as the parallel one. **Both can have two DB25 ports, so don't go by the number of ports.** The SCSI model has SCSI ID and termination switches on the back. The parallel model has no such switches. On the Z100P2 in the photo, the "zip" port that this board plugs into has pins (male), and the port next to it, for a printer, has holes (female).
 
 ## Ordering from PCBWay (v0.6)
 **Step-by-step guide: [ORDERING.md](ORDERING.md)**, covering every field on PCBWay's quote form, the Gerber upload and the review.
