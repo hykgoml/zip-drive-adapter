@@ -35,6 +35,15 @@ button:disabled { opacity: .5; cursor: default; }
 button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--surface); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 main { padding: 0 20px 28px; }
+#drivebox p { margin: 0 0 10px; overflow-wrap: anywhere; }
+#drivebox progress { width: 100%; margin-bottom: 10px; accent-color: var(--copied); }
+#copybar:not(:has(> :not([hidden]))) { display: none; }
+#copyname, #limit { padding: 4px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+#copyname { width: 17em; }
+#limit { width: 4.5em; }
+#log { max-height: 160px; overflow: auto; white-space: pre-wrap; font: 12px/1.45 ui-monospace, Menlo, Consolas, monospace; }
+#copies { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline; color: var(--ink2); }
+#copies button { border: 0; padding: 0; background: none; color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
 #start { max-width: 620px; margin: 9vh auto; padding: 36px; text-align: center; background: var(--surface);
   border: 2px dashed var(--line); border-radius: 10px; }
 #start h2 { font-size: 22px; }
@@ -86,6 +95,24 @@ th { color: var(--ink2); font-size: 13px; }
 <main>
   <p class="note" id="error" role="alert" hidden></p>
   <p class="note" id="warning" role="status" hidden></p>
+  <section class="card" id="drivebox" hidden>
+    <div class="bar"><h2>Drive</h2><button id="check" disabled>Check drive</button><button id="eject" disabled>Eject</button><button id="quit" disabled>Quit</button></div>
+    <p id="says" role="status"></p>
+    <progress id="done" max="1" value="0" hidden></progress>
+    <div class="bar" id="copybar">
+      <label id="namelabel" hidden>Name <input id="copyname" maxlength="100" autocomplete="off"></label>
+      <label id="limitlabel" hidden>Stop after <input id="limit" type="number" min="1" max="100" value="10"> failed reads</label>
+      <button id="copy" hidden></button>
+      <button id="again" hidden>Try the bad blocks again…</button>
+      <button id="pause" hidden>Pause</button>
+    </div>
+    <div class="note" id="confirm" hidden>
+      <p>The drive will try each bad block many times, with more clicking and more wear on the disk. Do this last, when everything else has been copied. Data that is still damaged is kept and marked.</p>
+      <button id="confirmed">Try the bad blocks</button> <button id="cancel">Cancel</button>
+    </div>
+    <details id="logbox" hidden><summary>Messages</summary><pre id="log"></pre></details>
+    <div id="copies"></div>
+  </section>
   <section id="start">
     <h2>See what's on a Zip disk</h2>
     <p>Drop a disk image here, together with its <b>.map</b> file if it has one. The map shows which blocks were copied and which are bad.</p>
@@ -299,7 +326,7 @@ const ZipCore = (() => {
 const ZipFiles = (() => {
   const { BLOCK, STATUS } = ZipCore;
   const OWNER = { none: -1, free: -2, system: -3 };  // otherwise an index into entries
-  const MOST_ENTRIES = 200000;
+  const MOST_ENTRIES = 200000, MOST_BLOCKS = 2 ** 21, MOST_TREE = 2 ** 26, MOST_FOLDER = 2 ** 22;
   const CP437 = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0";
   const macRoman = new TextDecoder("macintosh");
   const view = (bytes) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -326,6 +353,15 @@ const ZipFiles = (() => {
       if (statuses) for (let i = 0; i < count; i++) if (missing(first + i)) out.fill(0, i * BLOCK, (i + 1) * BLOCK);
       return out;
     }
+
+    // All files together can't hold more than the disk. Without this limit, a disk made to cause
+    // trouble (thousands of files that share their blocks) would take hours.
+    let budget = 4 * n + 100000;
+    const spend = (blocks) => {
+      if ((budget -= blocks) >= 0) return true;
+      note("This disk's lists contradict each other, so parts of files are left out.");
+      return false;
+    };
 
     const own = (first, count, who) => owners.fill(who, Math.max(0, first), Math.max(0, Math.min(n, first + count)));
 
@@ -377,6 +413,7 @@ const ZipFiles = (() => {
       if (disk.entries.length >= MOST_ENTRIES) { note("There are too many files to show them all."); return null; }
       entry.index = disk.entries.length;
       entry.name = printable(entry.name);
+      if (!entry.folder) for (const fork of forks(entry)) if (!spend(covered(fork) / BLOCK)) fork.runs = [];
       disk.entries.push(entry);
       if (!entry.folder) for (const fork of forks(entry)) for (const [first, count] of fork.runs) own(first, count, entry.index);
       return entry;
@@ -397,7 +434,7 @@ const ZipFiles = (() => {
       if (!size) return total ? { fat32: true } : null;
       const root = v.getUint16(14, true) + fats * size, rootBlocks = Math.ceil(rootEntries * 32 / BLOCK), data = root + rootBlocks;
       const clusters = Math.floor((total - data) / per);
-      if (!rootEntries || clusters < 1 || clusters >= 65525) return null;
+      if (!rootEntries || clusters < 1 || clusters >= 65525 || clusters * per > MOST_BLOCKS) return null;
       return { per, fats, size, first: v.getUint16(14, true), root, rootBlocks, data, clusters, bits: clusters < 4085 ? 12 : 16 };
     }
 
@@ -418,7 +455,7 @@ const ZipFiles = (() => {
       };
       const chain = (c) => {
         const out = [], seen = new Set();
-        while (c >= 2 && c < units && !seen.has(c)) { seen.add(c); out.push([c, 1]); c = next(c); }
+        while (c >= 2 && c < units && !seen.has(c) && spend(1)) { seen.add(c); out.push([c, 1]); c = next(c); }
         return toRuns(out, base, h.per, units);
       };
       own(start, h.data, OWNER.system);
@@ -434,7 +471,7 @@ const ZipFiles = (() => {
         if (runs.some(([first, count]) => { for (let b = first; b < first + count; b++) if (missing(b)) return true; return false; })) {
           note(`The folder "${parent ? path(parent) : "main folder"}" can't be read completely, so files may be missing from the list.`);
         }
-        const list = await read({ size: Infinity, runs }, 0, Infinity);
+        const list = await read({ size: Infinity, runs }, 0, MOST_FOLDER);
         let long = [], sum = -1;
         for (let at = 0; at < list.length; at += 32) {
           const e = list.subarray(at, at + 32), v = view(e);
@@ -484,7 +521,7 @@ const ZipFiles = (() => {
 
     /** The records in the leaves of a B-tree file. */
     async function records(fork, plus, what) {
-      const all = await read(fork, 0, Infinity), v = view(all), where = [...blocksOf(fork)], out = [];
+      const all = await read(fork, 0, MOST_TREE), v = view(all), where = [...blocksOf(fork)], out = [];
       const warn = () => note(`Part of the disk's ${what} can't be read, so some may be missing.`);
       const good = (from, size) => {
         for (let b = Math.floor(from / BLOCK); b * BLOCK < from + size; b++) if (b >= where.length || missing(where[b])) return false;
@@ -495,6 +532,7 @@ const ZipFiles = (() => {
         const size = v.getUint16(32);
         if (size >= 512 && size <= 32768 && !(size & (size - 1))) { nodeSize = size; node = v.getUint32(24); scan = false; }
       }
+      if (Math.min(fork.size, covered(fork)) > MOST_TREE) warn();
       const seen = new Set(), usable = (k) => {
         const at = k * nodeSize;
         return at + nodeSize <= all.length && good(at, nodeSize) && all[at + 8] === 0xFF && all[at + 9] === 1;
@@ -590,7 +628,7 @@ const ZipFiles = (() => {
 
     async function hfs(start, h) {
       const v = view(h), per = v.getUint32(20) / BLOCK, first = v.getUint16(28), units = v.getUint16(18);
-      if (!Number.isInteger(per) || per < 1 || !units) return false;
+      if (!Number.isInteger(per) || per < 1 || !units || units * per > MOST_BLOCKS) return false;
       if (v.getUint16(124) === 0x482B) {  // an HFS+ volume inside
         const inner = start + first + v.getUint16(126) * per, header = (await load(inner + 2, 1));
         own(start, first + units * per, OWNER.system);
@@ -610,14 +648,14 @@ const ZipFiles = (() => {
 
     async function hfsPlus(start, h) {
       const v = view(h), sign = v.getUint16(0), per = v.getUint32(40) / BLOCK, units = v.getUint32(44);
-      if ((sign !== 0x482B && sign !== 0x4858) || !Number.isInteger(per) || per < 1 || !units || units > n) return false;
+      if ((sign !== 0x482B && sign !== 0x4858) || !Number.isInteger(per) || per < 1 || !units || units * per > MOST_BLOCKS) return false;
       const volume = { kind: "HFS+", name: "", start, plus: true, base: start, per, units };
       const special = (at) => ({ size: v.getUint32(at) * 2 ** 32 + v.getUint32(at + 4),
         runs: toRuns(Array.from({ length: 8 }, (_, i) => [v.getUint32(at + 16 + 8 * i), v.getUint32(at + 20 + 8 * i)]), start, per, units) });
       disk.volumes.push(volume);
       own(start, units * per, OWNER.none);
       const bitmap = special(112), where = [...blocksOf(bitmap)];
-      markFree(await read(bitmap, 0, Infinity), (i) => missing(where[i]), volume);
+      markFree(await read(bitmap, 0, Math.ceil(units / 8)), (i) => missing(where[i]), volume);
       own(start, 3, OWNER.system);
       for (const at of [112, 352, 432]) for (const [first, count] of special(at).runs) own(first, count, OWNER.system);
       await macWith(volume, { extents: special(192), catalog: special(272) });
@@ -714,6 +752,7 @@ const ZipFiles = (() => {
 
   let source = null, map = null, n = 0, statuses = null, classes = null, chosen = 0, byStatus = true;
   let disk = null, folder = null, file = null, onlyDamaged = false, pictureUrl = "";
+  let viewing = "";  // the copy in the app's folder that is open
   let opening = 0, showing = 0;  // to drop the results of outdated reads
 
   const el = (tag, text) => {
@@ -749,12 +788,16 @@ const ZipFiles = (() => {
       if (mine !== opening) return;
       if (!newSource && !newMap) return;
       if (!newSource) newSource = source;  // a map for the image that is already open
-      const blocks = C.countBlocks(newSource ? newSource.size : 0, newMap);
-      source = newSource; map = newMap; n = blocks;
+      begin(mine, newSource, newMap);
+      viewing = "";
     } catch (e) {
       if (mine === opening) note("error", `Can't open that: ${e.message}.`);
-      return;
     }
+  }
+
+  function begin(mine, newSource, newMap) {
+    const blocks = C.countBlocks(newSource ? newSource.size : 0, newMap);
+    source = newSource; map = newMap; n = blocks;
     statuses = map ? C.blockStatuses(map, n) : null;
     disk = folder = file = null;
     onlyDamaged = false;
@@ -802,14 +845,18 @@ const ZipFiles = (() => {
   // ---- files
 
   async function findFiles(mine) {
+    const from = source;
     let found;
     try {
-      found = await ZipFiles.open(source, statuses, n);
+      found = await ZipFiles.open(from, statuses && statuses.slice(), n);  // a copy may be changing them
     } catch (e) {
       if (mine === opening) unreadable();
       return;
     }
-    if (mine !== opening) return;
+    if (mine !== opening || from !== source) return;
+    const same = (e) => (e && found.entries.find((x) => x.folder === e.folder && found.path(x) === disk.path(e))) || null;
+    folder = same(folder);  // the list may have been made again, during a copy
+    file = same(file);
     disk = found;
     for (const e of disk.entries) e.damage = disk.damage(e);
     disk.damaged = disk.entries.filter((e) => e.damage.blocks || e.damage.unknown);
@@ -918,6 +965,205 @@ const ZipFiles = (() => {
 
   const unreadable = () => note("error", "The image can't be read any more. It may have changed since you opened it, "
     + "for example because it is still being copied. Open it again.");
+
+  // ---- the drive, when the page comes from the app (zipscope.py)
+
+  const served = location.protocol === "http:";
+  let run = 0, next = 0, watch = null, busy = "", filesAt = 0, closed = false;
+
+  const copySource = (name, size) => ({
+    name, size,
+    async read(pos, length) {
+      const parts = [], end = Math.min(this.size, pos + length);
+      for (; pos < end; pos += READ) {
+        const r = await fetch(`data/${encodeURIComponent(name)}?pos=${pos}&size=${Math.min(READ, end - pos)}`);
+        if (!r.ok) throw new Error("the app can't read the image");
+        parts.push(new Uint8Array(await r.arrayBuffer()));
+      }
+      const out = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0));
+      let at = 0;
+      for (const p of parts) { out.set(p, at); at += p.length; }
+      return out;
+    },
+  });
+
+  async function openCopy(name) {
+    const mine = ++opening;
+    note("error", "");
+    try {
+      const r = await fetch(`map/${encodeURIComponent(name)}`);
+      if (!r.ok) throw new Error("its map is missing");
+      const newMap = C.parseMap(await r.text()), keep = viewing === name && { chosen, byStatus };
+      if (mine !== opening) return;
+      viewing = name;
+      begin(mine, copySource(name, Number(r.headers.get("X-Image-Size"))), newMap);
+      if (keep) { byStatus = keep.byStatus; choose(keep.chosen); }  // the same copy again, at its end
+      next = 0;  // the map may be older than the last changes
+      filesAt = Date.now();
+    } catch (e) {
+      if (mine === opening) note("error", `Can't open ${name}: ${e.message}.`);
+    }
+  }
+
+  async function applyChanges(changes) {
+    const from = source, CODE = { "+": STATUS.copied, "?": STATUS.untried, "*": STATUS.failed, "/": STATUS.failed, "-": STATUS.bad, "~": STATUS.damaged };
+    const ranges = [];
+    for (const [pos, size, status] of changes) {
+      const first = pos / BLOCK, end = first + size / BLOCK, last = ranges[ranges.length - 1];
+      statuses.fill(CODE[status], first, end);
+      if (CODE[status] !== STATUS.untried) source.size = Math.max(source.size, pos + size);  // the image grew
+      if (CODE[status] !== STATUS.copied) classes.fill(CLASS.missing, first, end);
+      else if (last && last[1] === first) last[1] = end;
+      else ranges.push([first, end]);
+    }
+    for (const [first, end] of ranges) {
+      const data = await from.read(first * BLOCK, (end - first) * BLOCK);
+      if (from !== source) return;
+      C.classifyInto(classes, statuses, first, data);
+    }
+    showTotals();
+    showProblems(C.problems(statuses));
+    if (changes.some(([pos, size]) => pos <= chosen * BLOCK && chosen * BLOCK < pos + size)) show(); else paint();
+  }
+
+  async function act(action, args = {}) {
+    $("confirm").hidden = true;
+    note("error", "");
+    refused = "";
+    try {
+      const r = await fetch(action, { method: "POST", headers: { "X-ZipScope": "1" }, body: JSON.stringify(args) });
+      if (!r.ok) refused = `That didn't work: ${await r.text()}.`;
+      else if (action === "quit") closed = true;
+    } catch (e) { /* the next poll tells */ }
+    await poll();
+  }
+  let refused = "", polling = null;
+
+  function poll() {  // one at a time, and always one that starts after the call
+    const turn = (polling || Promise.resolve()).then(ask);
+    polling = turn;
+    return turn;
+  }
+
+  async function ask() {
+    if (closed) {
+      $("says").textContent = "ZipScope is closed. You can close this page.";
+      for (const id of ["check", "eject", "quit"]) $(id).disabled = true;
+      for (const id of ["namelabel", "limitlabel", "copy", "again", "pause", "done"]) $(id).hidden = true;
+      $("copies").replaceChildren();
+      return;
+    }
+    let s;
+    try {
+      s = await (await fetch(`state?since=${next}`)).json();
+    } catch (e) {
+      $("says").textContent = "The ZipScope app isn't running any more. Start it again.";
+      for (const id of ["check", "eject", "quit", "copy", "again", "pause"]) $(id).disabled = true;
+      return;
+    }
+    showDrive(s);
+    const c = s.copy, ended = busy === "copy" && s.busy !== "copy";
+    busy = s.busy;
+    try {
+      if (c && c.run !== run) {  // a new copy: watch it as soon as there is something to see
+        run = c.run;
+        next = 0;
+        watch = opening;
+      }
+      if (c && c.size && watch !== null) {
+        const still = watch === opening;  // unless something else was opened meanwhile
+        watch = null;
+        if (still) await openCopy(c.name);
+        if (s.busy) return;
+      }
+      if (ended && viewing === c.name) await openCopy(c.name);
+      else if (c && c.run === run && viewing === c.name && c.changes.length && next + c.changes.length === c.next) {
+        next = c.next;
+        await applyChanges(c.changes);
+        if (Date.now() - filesAt > 30000) { filesAt = Date.now(); findFiles(opening); }
+      }
+    } catch (e) {
+      unreadable();
+    }
+  }
+
+  function showDrive(s) {
+    const d = s.drive, c = s.copy, idle = !s.busy, ready = d.status === "ready" && idle;
+    const mine = s.disks.find((x) => x.name === d.copy);
+    const words = (t) => t.replace(/run the same command again/g, "press Continue");
+    const sentence = (t) => t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? "" : ".");
+    const log = c ? c.log.filter((l) => !l.startsWith("interrupted;")) : [];
+    let says;
+    if (!s.board) says = "The board isn't connected. Plug in its USB cable.";
+    else if (s.busy === "check") says = "Checking the drive…";
+    else if (s.busy === "eject") says = "Ejecting the disk…";
+    else if (s.pausing) says = "Pausing…";
+    else if (s.busy === "copy") {
+      says = `Copying ${c.name}: ${c.size ? C.percent(c.done, c.size) : "starting"}`;
+      if (c.rate) says += `, ${Math.round(c.rate / 1000)} KB/s, about ${Math.max(1, Math.round(c.left / 60))} min left`;
+      if (c.errors) says += `, ${c.errors} failed reads`;
+      says += ". One click per failed read is normal. If it clicks again and again without a failed read here, turn the drive off.";
+    } else {
+      if (d.status === "ready") {
+        says = `Disk in the drive: ${C.size(d.blocks)}` + (d.spares ? `, spare sectors ${d.spares[0]} and ${d.spares[1]}` : "") + ". "
+          + (mine ? `You have a copy of it: ${mine.name}, ${mine.percent}%.` : "No copy of it yet.");
+      } else if (d.status === "error") says = `The drive can't be used: ${d.message}.`;
+      else says = d.message || "Put a disk in, wait until it is quiet, then check the drive.";
+      const result = c && c.run !== hushed && c.result;
+      if (result && d.status === "unknown" && !d.message) says = "To go on, check the drive again.";
+      if (result === "stopped" && !c.warnings.length && mine && !mine.left) says = `Everything readable has been copied. Bad blocks: ${number(mine.bad)}. ${says}`;
+      else if (result === "stopped" || result === "failed") says = `${log.filter((l) => !/could not be read \(|^(bad blocks|damaged data|not complete|everything else)/.test(l) && !c.warnings.includes(l)).map(words).map(sentence).join(" ")} ${says}`;
+      if (result === "complete") says = `The copy is complete. ${says}`;
+      if (result === "paused") says = `The copy is paused. ${says}`;
+      if (result && c.warnings.length) says = `${c.warnings.map(words).map(sentence).join(" ")} ${says}`;
+    }
+    if (refused) says = `${refused} ${says}`;
+    if ($("says").textContent !== says) $("says").textContent = says;  // or a screen reader repeats it
+    $("done").hidden = s.busy !== "copy";
+    if (c && c.size) $("done").value = c.done / c.size;
+    $("check").disabled = $("eject").disabled = !idle || !s.board;
+    $("quit").disabled = !idle;
+    $("pause").hidden = s.busy !== "copy";
+    $("pause").disabled = s.pausing;
+    $("copy").hidden = !ready || Boolean(mine && !mine.left);
+    $("copy").disabled = false;
+    $("copy").textContent = mine ? "Continue the copy" : "Copy this disk";
+    $("namelabel").hidden = !ready || Boolean(mine);
+    $("again").hidden = !ready || !mine || mine.left > 0 || !mine.again;
+    $("again").disabled = false;
+    $("limitlabel").hidden = $("copy").hidden && $("again").hidden;
+    if (!ready) $("confirm").hidden = true;
+    $("logbox").hidden = !log.length;
+    if ($("log").textContent !== log.map(words).join("\n")) $("log").textContent = log.map(words).join("\n");
+    const list = JSON.stringify(s.disks);
+    if (list === listed) return;  // leave the buttons alone while someone uses them
+    listed = list;
+    $("copies").replaceChildren(...(s.disks.length ? [`Copies in ${s.folder}:`] : []), ...s.disks.map((x) => {
+      const box = el("span"), go = el("button", x.name);
+      go.disabled = x.percent === null;
+      go.onclick = () => openCopy(x.name);
+      box.append(go, x.percent === null ? " no map" : ` ${x.percent}%`);
+      return box;
+    }));
+  }
+  let listed = "", hushed = 0;  // hushed: the copy whose result is old news
+
+  if (served) {
+    const day = new Date(), two = (x) => String(x).padStart(2, "0");
+    $("copyname").value = `Zip disk ${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`;
+    const copy = (more) => act("copy", { name: $("copyname").value.trim(), max_errors: Number($("limit").value), ...more });
+    const hush = (action) => () => { hushed = run; act(action); };
+    $("check").onclick = hush("check");
+    $("eject").onclick = hush("eject");
+    $("quit").onclick = () => act("quit");
+    $("pause").onclick = () => act("pause");
+    $("copy").onclick = () => copy({});
+    $("again").onclick = () => { $("confirm").hidden = false; };
+    $("cancel").onclick = () => { $("confirm").hidden = true; };
+    $("confirmed").onclick = () => copy({ last_resort: true });
+    $("drivebox").hidden = false;
+    (async () => { while (!closed) { await poll(); await new Promise((r) => setTimeout(r, 500)); } })();
+  }
 
   // ---- drawing
 

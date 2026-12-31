@@ -11,11 +11,13 @@ import argparse
 import fcntl
 import glob
 import hashlib
+import json
 import os
 import pathlib
 import random
 import re
 import select
+import signal
 import subprocess
 import sys
 import termios
@@ -82,6 +84,7 @@ class Map:
         self.tried = set()      # blocks that had their last resort
         self.damaged = set()    # bad blocks with damaged data in the image
         self.unconfirmed = None # failed read whose check isn't done: position, size, status if bad
+        self.changes = []       # areas set since the last report; for --events
 
     @property
     def size(self):
@@ -107,6 +110,7 @@ class Map:
                 p, n = p0, n0 + n
             merged.append((p, n, s))
         self.areas = merged  # in one step: Ctrl-C can come at any time
+        self.changes.append((pos, size, status))
 
     def save(self, path):
         todo = [p for p, _, s in self.areas if s == "?"]
@@ -166,6 +170,7 @@ class Board:
         self.buf = b""
         self.serving = False
         self.unsure = False  # the drive may have the rescue settings
+        self.starting = False  # "rescue serve" was sent, and the answer isn't known
         self.hard = False    # last resort settings are on
         try:
             self.fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
@@ -237,7 +242,7 @@ class Board:
             self._fill(time.monotonic() + 1)
             text += self.buf
         self.buf = b""
-        started, self.serving = self.serving, False
+        started, self.serving, self.starting = self.serving, False, False
         words = text.decode("latin-1").replace("\r", "")
         self._judge(words, started)
         lines = [w for w in words.split("\n") if w.strip(" >") and w != "ok" and not w.startswith("usage:")]
@@ -248,8 +253,8 @@ class Board:
         session that never started says nothing about the one before it."""
         if "could not confirm" in words or "may still have" in words or "FAULT" in words:
             self.unsure = True
-        elif started and re.search(r"(ok|error: [^\n]*)\n", words) and "zipbridge" not in words:
-            self.unsure = False
+        elif re.search(r"(ok|error: [^\n]*)\n", words) and "zipbridge" not in words:
+            self.unsure = False if started else self.before
 
     def _answer(self, deadline):
         """The next answer line while serving."""
@@ -261,6 +266,8 @@ class Board:
 
     def start(self):
         self._drain(0.5)
+        # From here on the board may change the settings, even if we never hear of it.
+        self.before, self.unsure, self.starting = self.unsure, True, True
         self._send("\x15rescue serve\r")  # ^U clears a half-typed line
         deadline = time.monotonic() + ANSWER_S
         while True:
@@ -269,7 +276,7 @@ class Board:
                 break
             if line.startswith(("error:", "FAULT:", "The drive may still")):
                 self._ended(line)
-        self.serving = self.unsure = True
+        self.serving, self.starting = True, False
         self.hard = False
         words = line.split()
         if len(words) != 4 or words[1] != "2" or words[3] != str(BLOCK):
@@ -316,12 +323,23 @@ class Board:
             return None
         return bytes.fromhex(words[1])
 
+    def command(self, text, seconds):
+        """Runs a console command. Returns the lines it printed, without its echo."""
+        self._send("\x15")  # clears a half-typed line, and brings a prompt of its own
+        self._drain(0.5)
+        self._send(f"{text}\r")
+        deadline = time.monotonic() + seconds
+        while not (text.encode() in self.buf and self.buf.endswith(b"\n> ")):
+            self._fill(deadline)
+        lines, self.buf = self.buf.decode("latin-1").replace("\r", "").split("\n")[:-1], b""
+        return [w for w in lines if w.strip() and w.lstrip("> ") != text]
+
     def stop(self):
         """Ends the session; the board then restores the drive's settings."""
-        if not self.serving:
+        if not self.serving and not self.starting:
             return
-        self._send("\x1b")  # works while idle and while reading
-        self.serving = False
+        started, self.serving, self.starting = self.serving, False, False
+        self._send("\x1b")  # works while starting, idle and reading
         deadline = time.monotonic() + STOP_S
         # A data answer may still be on its way, and "ok" follows it without a line
         # break, so look for the console's last words and prompt in the raw bytes.
@@ -330,7 +348,7 @@ class Board:
             self.buf = b""
             self._fill(deadline)
             tail = (tail + self.buf)[-1000:]
-        self._judge(tail.decode("latin-1").replace("\r", ""))
+        self._judge(tail.decode("latin-1").replace("\r", ""), started)
 
 
 class Health:
@@ -354,10 +372,11 @@ def find_port():
 
 
 class Copy:
-    def __init__(self, board, image, map_path, check_every, same_disk, max_errors, last_resort):
+    def __init__(self, board, image, map_path, check_every, same_disk, max_errors, last_resort, events=False):
         self.board, self.image, self.map_path = board, image, map_path
         self.check_every, self.same_disk = check_every, same_disk
         self.max_errors, self.last_resort = max_errors, last_resort
+        self.events = events  # reports for a program instead of a person
         self.file = self.map = None
         self.warned = False
         self.current = None  # the read in progress: position, size, status if it fails
@@ -392,6 +411,9 @@ class Copy:
     def open(self):
         """Opens or creates the image and map, after checking that they belong together."""
         health = self.health()
+        expected = os.environ.get("ZIPSCOPE_SERIAL")  # not an option, which other users could see
+        if expected and health.serial != expected:
+            raise Problem("this is not the disk that was checked; check the drive again")
         if self.map_path.resolve() == self.image.resolve():
             raise Problem("the image and the map can't be the same file")
         if self.map_path.exists():
@@ -429,6 +451,14 @@ class Copy:
         done, size = self.map.total("+"), self.map.size
         rate = self.new_bytes / max(time.monotonic() - self.started, 0.001)
         left = self.map.total("?") / rate if rate else 0
+        if self.events:
+            changes, self.map.changes = self.map.changes, []
+            self.file.flush()  # whoever hears of a block may read it from the image
+            changes = [(p, n, "~" if s == "-" and p // BLOCK in self.map.damaged else s) for p, n, s in changes]
+            print(json.dumps({"done": done, "size": size, "rate": round(rate), "left": round(left), "errors": self.errors,
+                              "spares": self.map.spares, "changes": changes}), flush=True)
+            return
+        self.map.changes.clear()
         print(f"\r{done * 100 / size:5.1f}%  {done / 1e6:.1f} of {size / 1e6:.1f} MB  {rate / 1e3:.0f} KB/s  "
               f"{left / 60:.0f} min left  bad: {sum(map(self.map.total, '*/-')) / 1e3:.0f} KB   ", end=end, flush=True)
 
@@ -662,7 +692,10 @@ def sha256(path):
 
 
 def say(e):
-    print(f"\n{e}", file=sys.stderr)
+    try:
+        print(f"\n{e}", file=sys.stderr, flush=True)
+    except OSError:
+        pass  # nobody listens any more, but the cleaning up must go on
 
 
 def main():
@@ -678,6 +711,7 @@ def main():
                     help="at the end, try each bad block once with the drive's own retries, and keep damaged data")
     ap.add_argument("--same-disk", action="store_true",
                     help="go on with a disk that has no usable serial number")
+    ap.add_argument("--events", action="store_true", help=argparse.SUPPRESS)  # for zipscope.py
     args = ap.parse_args()
     map_path = args.map or args.image.with_name(args.image.name + ".map")
     if os.path.exists("/usr/bin/caffeinate"):  # no sleep while this program runs
@@ -687,6 +721,8 @@ def main():
     board = copy = None
     status = 2
     try:
+        if args.events:
+            print('{"ready": true}', flush=True)  # from here on a pause is handled
         board = Board(args.port or find_port())
         try:
             board.start()
@@ -695,19 +731,25 @@ def main():
                 raise
             board.start()  # that was the end of an earlier session
         copy = Copy(board, args.image, map_path, args.check_every, args.same_disk, args.max_errors,
-                    args.last_resort)
+                    args.last_resort, args.events)
         copy.open()
         status = 1
+        if args.events:
+            copy.progress()
         copy.run()
         status = 0 if copy.map.total("+") == copy.map.size else 1
     except (Problem, OSError) as e:
         say(e)
     except KeyboardInterrupt:
         print("\ninterrupted; run the same command again to go on")
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # nothing may interrupt saving and restoring the settings
     try:
         if copy and copy.map:
-            copy.progress("\n")
             copy.save()
+            try:
+                copy.progress("\n")
+            except OSError:
+                pass
             copy.file.close()
             if status == 0 and args.image.stat().st_size != copy.map.size:
                 raise Problem(f"{args.image} has the wrong size")

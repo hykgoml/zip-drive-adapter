@@ -271,6 +271,16 @@ Also check that `# zip serial:` in `a.img.map` is not blank; otherwise the progr
 
 If the program says the drive may still have the rescue settings, turn the drive's power off and on.
 
+## App check (`ZipScope.command`, firmware 0.8)
+
+Needs a healthy disk, or one whose copy is not finished. Close any serial terminal first.
+
+1. Double-click `ZipScope.command`. The browser opens the page; the panel says to put a disk in.
+2. **Check drive.** It names the size (100.7 MB) and the spare sectors, and finds the copy if there is one.
+3. **Copy this disk** or **Continue the copy.** The map fills in. Let it run for a minute, then **Pause**: it stops within a few seconds, without a click.
+4. **Continue** to the end. Then **Eject**: the disk comes out.
+5. **Quit.** (Closing only the browser page leaves the app, and a copy, running; closing the Terminal window pauses the copy.) On the serial console, `features` shows the settings `C8 16`.
+
 ## Bad spot check (`tools/zipimage.py`, firmware 0.8)
 
 Needs an expendable disk with a bad spot, and someone who listens to the drive. One click per failed read is expected. **Repeated clicking without a failed read on screen: turn the drive off.**

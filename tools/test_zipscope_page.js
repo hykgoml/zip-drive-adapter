@@ -26,8 +26,8 @@ async function run(expression) {
   if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception.description);
   return r.result.value;
 }
-async function until(expression) {
-  for (let i = 0; i < 100; i++) {
+async function until(expression, seconds = 5) {
+  for (let i = 0; i < seconds * 20; i++) {
     if (await run(expression)) return;
     await new Promise((r) => setTimeout(r, 50));
   }
@@ -216,10 +216,126 @@ test("damage in free space only", async () => {
   assert.match(await text("loss"), /No file is damaged.*free space/);
 });
 
+const shot = async (name) => fs.writeFileSync(path.join(process.env.SHOT, name + ".png"),
+  Buffer.from((await send("Page.captureScreenshot", { captureBeyondViewport: true })).data, "base64"));
+
+/** The page served by the app, with a simulated drive. */
+async function app(t, ...faults) {
+  const p = spawn("python3", [path.join(__dirname, "test_zipscope_app.py"), "serve", ...faults], { stdio: ["pipe", "pipe", "inherit"] });
+  t.after(() => new Promise((r) => { p.on("exit", r); p.stdin.end(); }));
+  const url = await new Promise((r) => { let out = ""; p.stdout.on("data", (d) => { if ((out += d).includes("\n")) r(out.trim()); }); });
+  await send("Page.navigate", { url });
+  await until(`location.protocol === "http:" && document.readyState === "complete" && !document.getElementById("drivebox").hidden`);
+  await until(`!document.getElementById("check").disabled`);
+}
+const press = async (id) => {
+  await until(`!document.getElementById("${id}").hidden && !document.getElementById("${id}").disabled`);
+  await run(`document.getElementById("${id}").click()`);
+};
+const says = (what, seconds) => until(`${what}.test(document.getElementById("says").textContent)`, seconds);
+
+test("opened as a file: no drive panel, no network", async () => {
+  assert.equal(await run(`document.getElementById("drivebox").hidden`), true);
+  assert.equal(await run(`fetch("http://127.0.0.1:9/").then(() => "sent", () => "refused")`), "refused");
+  assert.ok(events.some((e) => e.includes("Content Security Policy")));
+});
+
+test("check, copy with live map, eject", async (t) => {
+  await app(t, "blocks=3000", "bad=1500", "bad_count=2");
+  await press("check");
+  await says(/No copy of it yet/);
+  assert.match(await text("says"), /1\.5 MB.*126 and 126/);
+  assert.match(await run(`document.getElementById("copyname").value`), /^Zip disk \d{4}-\d\d-\d\d$/);
+  await run(`document.getElementById("copyname").value = "Test one"`);
+  await press("copy");
+  // The map fills in while the copy runs.
+  await until(`/Test one\\.img/.test(document.getElementById("name").textContent)`);
+  const some = `(() => { const m = /([\\d.]+)%/.exec(document.getElementById("totals").textContent); return m && +m[1] > 0 && +m[1] < 95; })()`;
+  await until(`${some} && document.getElementById("pause").disabled === false`);
+  if (process.env.SHOT) await shot("copying");
+  await until(`document.getElementById("pause").hidden`, 30);
+  await until(`/99\\.9%/.test(document.getElementById("totals").textContent) && /2\\s*bad blocks/.test(document.getElementById("totals").textContent)`);
+  await until(`/1500–1501/.test(document.getElementById("listbox").textContent)`);
+  await until(`!document.getElementById("progress").textContent`);
+  await run(`document.getElementById("byClass").click()`);
+  assert.match(await text("legend"), /not copied \(2\)/);
+  assert.doesNotMatch(await text("legend"), /not analyzed/);
+  await run(`document.getElementById("goto").value = "7"; document.getElementById("goto").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }))`);
+  await until(`document.getElementById("hex").textContent.includes("31 56 7B")`);  // block 7 starts with 7 * 7
+  await says(/Everything readable has been copied. Bad blocks: 2\./);
+  assert.equal(await run(`document.getElementById("copy").hidden`), true);
+  // Bad blocks once more: asks first.
+  await press("again");
+  assert.equal(await run(`document.getElementById("confirm").hidden`), false);
+  await press("confirmed");
+  await until(`/2\\s*of them with damaged data/.test(document.getElementById("totals").textContent)`);
+  await press("eject");
+  await says(/ejected/);
+  await press("check");
+  await says(/no disk/);
+  assert.match(await text("copies"), /Test one\.img\s*99\.9%/);
+  assert.deepEqual(events, []);
+});
+
+test("pause, look at another disk, continue", async (t) => {
+  await app(t, "blocks=6000");
+  await press("check");
+  await press("copy");
+  await until(`+(/([\\d.]+)%/.exec(document.getElementById("totals").textContent) || [])[1] > 0`);
+  await press("pause");
+  await says(/paused/);
+  assert.equal(await run(`document.getElementById("copy").textContent`), "Continue the copy");
+  await press("copy");
+  await until(`!document.getElementById("pause").hidden`);
+  await open(file("a.img", image));  // the live changes must not go into this map
+  await until(`/a\\.img/.test(document.getElementById("name").textContent)`);
+  await says(/copy is complete/, 30);
+  assert.match(await text("totals"), /no map/);
+  await run(`document.querySelector("#copies button").click()`);
+  await until(`/100%/.test(document.getElementById("totals").textContent)`);
+  await press("quit");
+  await says(/closed/);
+  events.length = 0;
+});
+
+test("name already used, and stopping at the limit", async (t) => {
+  await app(t, "blocks=640", "bad=200", "bad_count=9");
+  await press("check");
+  await run(`document.getElementById("copyname").value = "a/b"`);
+  await press("copy");
+  await says(/can't be used/);
+  await run(`document.getElementById("copyname").value = "b"; document.getElementById("limit").value = "2"`);
+  await press("copy");
+  await says(/Stopping after 2 failed reads.*Continue to go on\. Disk/);
+  assert.equal(await run(`document.getElementById("again").hidden`), true);  // first the rest
+  assert.ok(!(await text("says")).includes("command"));
+  if (process.env.SHOT) await shot("stopped");
+  events.length = 0;  // Chrome logs the refused request
+});
+
+test("warnings are always shown", async (t) => {
+  await app(t, "blocks=640", "bad=200", "bad_count=2", "break=78");
+  await press("check");
+  await press("copy");
+  await says(/Everything readable/, 20);
+  await press("again");
+  await press("confirmed");
+  await says(/may be failing.*don't put in other disks/, 20);
+  assert.doesNotMatch(await text("says"), /Everything readable/);
+  assert.equal(await run(`document.getElementById("again").hidden && document.getElementById("copy").hidden`), true);
+});
+
+test("a pause that leaves the settings", async (t) => {
+  await app(t, "blocks=6000", "no_restore=3");
+  await press("check");
+  await press("copy");
+  await until(`+(/([\\d.]+)%/.exec(document.getElementById("totals").textContent) || [])[1] > 0`);
+  await press("pause");
+  await says(/turn its power off and on.*paused/, 20);
+});
+
 // SHOT=folder SHOT_FILES=a.img,a.img.map saves pictures of the page with real files, and the time taken.
 test("pictures", { skip: !process.env.SHOT }, async () => {
-  const shot = async (name) => fs.writeFileSync(path.join(process.env.SHOT, name + ".png"),
-    Buffer.from((await send("Page.captureScreenshot", { captureBeyondViewport: true })).data, "base64"));
   const start = Date.now();
   await open(...process.env.SHOT_FILES.split(","));
   await until(idle);

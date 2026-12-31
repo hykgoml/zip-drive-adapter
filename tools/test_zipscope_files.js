@@ -182,6 +182,37 @@ test("other disks and noise", async () => {
   }
 });
 
+test("hostile disks cost little time and memory", async () => {
+  // Thousands of files that share one long chain in pieces.
+  const pc = pcDisk({ clusters: 60000 }), list = [];
+  for (let c = 100; c < 59000; c += 2) list.push(c);
+  list.forEach((c, i) => pc.link(c, list[i + 1] || 0xFFFF));
+  const folder = [];
+  for (let c = 60; c < 95; c++) { folder.push(c); pc.link(c, c < 94 ? c + 1 : 0xFFFF); }
+  const v = (pc.data + 60 - 2) * BLOCK;
+  for (let i = 0; i < 35 * 16; i++) {
+    pc.img.write(`F${String(i).padStart(7, "0")}DAT`, v + i * 32);
+    pc.img[v + i * 32 + 11] = 32;
+    pc.img.writeUInt16LE(100, v + i * 32 + 26);
+    pc.img.writeUInt32LE(0xFFFFFFFF, v + i * 32 + 28);
+  }
+  pc.img.writeUInt16LE(60, pc.root * BLOCK + 32 * 3 + 26);  // SUB
+  // Blocks of 2 GB, and a volume far larger than the image.
+  const plus = hfsPlusDisk().img, old = hfsDisk().img, big = hfsPlusDisk().img;
+  plus.writeUInt32BE(0x80000000, 66 * BLOCK + 40);
+  old.writeUInt32BE(0x7FFFFE00, 66 * BLOCK + 20);
+  big.writeUInt32BE(0x400000, 66 * BLOCK + 40);
+  const start = Date.now(), before = process.memoryUsage().rss;
+  for (const img of [pc.img, plus, old, big]) {
+    const disk = await open(img);
+    for (const e of disk.entries) disk.damage(e);
+    disk.lost();
+    if (img === pc.img) assert.match(disk.notes.join(), /contradict/);
+  }
+  assert.ok(Date.now() - start < 5000, `${Date.now() - start} ms`);
+  assert.ok(process.memoryUsage().rss - before < 6e8, `${(process.memoryUsage().rss - before) / 1e6} MB`);
+});
+
 test("safe names for saving", () => {
   assert.equal(Files.saveName("a/b:c\\d\u0000\n.txt"), "a-b-c-d--.txt");
   assert.equal(Files.saveName(".."), "file");
