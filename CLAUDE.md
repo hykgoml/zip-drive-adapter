@@ -66,9 +66,7 @@ DB25 pins 18–25 are GND.
     - If two outputs are driving against each other, the bus is shut off; this fault stays set until cleared.
     - The bus is also shut off when USB disconnects.
     - `walk`, `pattern` and `dir out` first check for control→data jumpers and refuse if they find any; `force` skips the check.
-  - Design docs:
-    - `docs/superpowers/specs/2026-11-25-bringup-firmware-design.md`
-    - `docs/superpowers/plans/2026-11-26-bringup-firmware.md`
+  - Spec: `docs/superpowers/specs/2026-11-25-bringup-firmware-design.md`
 - **`zip` command (firmware 0.2, branch `zip-inquiry`):** works on the user's real drive (2026-12-28, 6 of 6 runs): a Z100P2, **PPA**, SCSI ID 6, `IOMEGA` / `ZIP 100` / `J.03`. Later Zip 100s use IMM, which `zip` can identify but not talk to.
   - Layers: `ppa_port` (PC register values to pins, the only place that translates), `ppa` (driver, reusable in the bridge), `imm_probe`, `zip` (command).
   - Spec: `docs/superpowers/specs/2026-12-28-zip-inquiry-design.md`. Hardware steps: `firmware/BRINGUP.md`, "Zip drive check".

@@ -45,39 +45,10 @@ DB25 is just the connector shape, and several incompatible interfaces use it. Th
 
 Upload `zipbridge_v0.6_gerbers.zip`, or take it from the [v0.6 release](../../releases/tag/v0.6).
 
-| Option | Value |
-|---|---|
-| Layers | 2 |
-| Size | 66 × 79.8 mm |
-| Thickness | 1.6 mm |
-| Min track / spacing | 0.25 / 0.2 mm (6/6 mil or better is fine) |
-| Min hole | 0.3 mm |
-| Surface finish | HASL |
-| **Solder mask** | **Black** |
-| **Silkscreen** | **Yellow** |
-
-Both are standard PCBWay options. The bottom-side artwork is drawn for light ink on a dark mask. The Ick logo prints in yellow on black, like the sticker. The QR code prints its light background in yellow, and the black board shows through as the modules (normal QR polarity). With a light mask and dark silkscreen, both would come out inverted.
+The board is 66 × 79.8 mm with 2 layers, **black solder mask and yellow silkscreen**. Keep those colours: with a light mask and dark silkscreen, the logo and QR code come out inverted.
 
 ## Bill of Materials
-Every part is through-hole. The same list is in [BOM.md](BOM.md), with more notes and a [where-to-buy table](BOM.md#where-to-buy), and as a spreadsheet in [BOM.csv](BOM.csv).
-
-| Qty | Refs | Part | Value / spec | Notes |
-|---:|---|---|---|---|
-| 1 | U4 | Raspberry Pi Pico 2 (RP2350) | — | Component side up, USB at the left edge · [Amazon](https://www.amazon.com/dp/B0DG3QPQCT) |
-| 3 | U1–U3 | SN74LVC245AN | DIP-20 transceiver | U1 data, U2 control, U3 status. Must be **LVC** (3.3V, 5V-tolerant inputs) · buy from [DigiKey](https://www.digikey.com/en/products/result?keywords=SN74LVC245AN) or [Mouser](https://www.mouser.com/c/?q=SN74LVC245AN), not Amazon |
-| 1 | J1 | DB25 female, right-angle, PCB mount | 0.318" setback, board locks | [Amazon B00C58IPSO](https://www.amazon.com/dp/B00C58IPSO) (bought) · alt. [McMaster 5063N19](https://www.mcmaster.com/5063N19) |
-| 8 | R1–R8 | Resistor | 100Ω ¼W | Data-line series · [resistor kit](https://www.amazon.com/dp/B07P3MFG5D) (covers all resistors) |
-| 7 | R9–R15 | Resistor | 10kΩ ¼W | Status and OE# pull-ups |
-| 4 | R16–R19 | Resistor | 470Ω ¼W, **standing**, 2.54mm | LED series |
-| 3 | C1–C3 | Ceramic capacitor | 100nF 50V, 2.5mm | Decoupling · [Amazon](https://www.amazon.com/dp/B0DFQ93CPT) |
-| 1 | D1 | LED 3mm | Green | **PWR** (3.3V) · [LED kit](https://www.amazon.com/dp/B07CB44M2Z) (covers D1–D4) |
-| 1 | D2 | LED 3mm | Yellow | **READY** (GP22) |
-| 1 | D3 | LED 3mm | Green | **READ**, Zip→PC (GP20) |
-| 1 | D4 | LED 3mm | Red | **WRITE**, PC→Zip (GP21) |
-| 3 | — | DIP-20 IC socket, 0.3" | — | For U1–U3 · [Amazon](https://www.amazon.com/dp/B07H3RPFH8) |
-| 2 | — | 1×20 female header, 2.54mm | — | Optional: removable Pico · [Amazon](https://www.amazon.com/dp/B0CFDV41T9) |
-| 3 | — | M3 standoff + screw | — | Optional: mounting holes H1–H3 · [Amazon](https://www.amazon.com/dp/B0F297R23T) |
-| 1 | — | PCB | v0.6, black mask / yellow silk | See [ORDERING.md](ORDERING.md) |
+Every part is through-hole. The parts list, with notes and a [where-to-buy table](BOM.md#where-to-buy), is in [BOM.md](BOM.md), and as a spreadsheet in [BOM.csv](BOM.csv). The three buffers must be SN74**LVC**245AN; other 245 types can damage the Pico.
 
 The board plugs straight into the Zip's port marked "zip", which has pins (checked on a Z100P2); a straight-through DB25 male–female cable also works. You also need a micro-USB cable and the Zip's own power supply. LEDs rated 2.0–2.2V are the most predictable; 3.0–3.2V types should light but vary in brightness (see [BOM.md](BOM.md)). The GPIO map is in [CLAUDE.md](CLAUDE.md#gpio-map).
 
@@ -86,11 +57,13 @@ The board plugs straight into the Zip's port marked "zip", which has pins (check
 **Footprints:** the Pico 2 and DB25 footprints match KiCad's reference footprints exactly. From v0.4 on, the board edge is placed so the 0.318" DB25's flange sits flush.
 
 ## Files
+Only the current board is here. Boards v0.1 to v0.5 are in the [`v0.6` tag](../../tree/v0.6); some scripts in `art/` start from them.
+
 | File | What it is |
 |---|---|
-| `zipbridge_vX.Y.kicad_pcb` | Board (KiCad) |
-| `zipbridge_vX.Y.pcbpa` | The same board in PCBPA |
-| `zipbridge_vX.Y_gerbers.zip` | Fab files |
+| `zipbridge_v0.6.kicad_pcb` | Board (KiCad) |
+| `zipbridge_v0.6.pcbpa` | The same board in PCBPA |
+| `zipbridge_v0.6_gerbers.zip` | Fab files |
 | `build.py`, `router.py`, `pour.py` | Board generator: place → route → pour |
 | `BOM.md`, `BOM.csv` | Bill of materials |
 | `ORDERING.md` | How to order the PCB from PCBWay |
